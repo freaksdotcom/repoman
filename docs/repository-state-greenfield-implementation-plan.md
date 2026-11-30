@@ -1,0 +1,553 @@
+# Repository State Greenfield Implementation Plan
+
+Last updated: 2026-11-23
+
+Design: `docs/repository-state-greenfield-design.md`
+
+Legacy sources:
+
+- Active palace: `~/.mempalace/palace`
+- Rebuild archive: `~/.mempalace/palace.pre-rebuild-20261105-144627`
+
+## Summary
+
+Implement the greenfield repository-state design as a Rust binary and migrate the
+prior MemPalace-backed state without losing history, content, or identifiers. The
+new store keeps full snapshots, per-record revisions, tombstones, request
+idempotency, and a global change feed. The legacy event bodies become snapshot
+revisions in the new database.
+
+The implementation proceeds in phases so each layer has tests before the next
+layer depends on it. The legacy importer is part of the binary and is tested
+against a fixture database and the real archive.
+
+## Success Criteria
+
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and
+  `cargo test` pass.
+- `repository-state init` creates the designed schema and current views.
+- `repository-state import-legacy` imports the archive and active palace with
+  idempotent re-runs.
+- The archive's 710 record events become 710 record snapshots: 435 todo, 208
+  plan, and 67 context.
+- The import produces 171 todo records, 18 plan records, 23 context records,
+  and 9 repositories.
+- The import reconstructs 62 distinct link tuples. The current archive has zero
+  missing link targets.
+- Every latest snapshot matches the latest legacy event for its record after
+  applying the documented mapping.
+- `repository-state validate` passes after import.
+- `repository-state index --all` embeds current imported snapshots and
+  `repository-state search` returns expected records through sqlite-vec.
+- `bootstrap`, `--all-repos`, history, backup, and restore work against the
+  imported database.
+- The legacy palace and archive remain unchanged.
+
+## Design Adjustments for Legacy Fidelity
+
+Add these fields before implementing the importer. Update the design document
+and schema migration in the same change.
+
+- `context_topic_snapshots.content_md TEXT NOT NULL` stores the exact legacy
+  Markdown. `sections_json` is a derived index, not the canonical content.
+- `sections_json` objects add `level` alongside `id`, `heading`, `body_md`, and
+  `position`.
+- `plan_snapshots` adds `mode`, `owner`, `retired_step_ids_json`,
+  `blocking_reason`, `cancellation_reason`, `verification`, and `cancelled_at`.
+- `steps_json` objects add `created_at`, `updated_at`, and `started_at` in
+  addition to `id`, `title`, `status`, `position`, `verification`, and
+  `completed_at`.
+- Add `legacy_imports` for importer idempotency.
+- Add `vector_meta`, `embedding_chunks`, and `vec_chunks` for the sqlite-vec
+  index.
+- Add the embedding provider configuration and the `sqlite-vec` auto-extension.
+
+```sql
+CREATE TABLE legacy_imports (
+    legacy_event_id TEXT PRIMARY KEY,
+    repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
+    domain TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    record_revision INTEGER NOT NULL,
+    source_path TEXT NOT NULL,
+    imported_at TEXT NOT NULL
+);
+```
+
+`legacy_imports` maps each legacy event to the snapshot it produced. A repeated
+import skips an identical mapping and fails with `state-import-conflict` if the
+same event ID maps to different data.
+
+## Implementation Phases
+
+| Phase | Deliverable | Verification |
+| --- | --- | --- |
+| 0 | Design adjustments and Rust crate under `tools/repository-state/` | `cargo check` on an empty crate |
+| 1 | SQLite open, migrations, `init`, `validate` | Schema and integrity tests |
+| 2 | Repository identity, canonical keys, adoption, actor identity | Git and Jujutsu fixture tests |
+| 3 | Snapshot engine, current views, revisions, tombstones, requests | Snapshot, stale-revision, and idempotency tests |
+| 4 | Todo domain and CLI | Todo lifecycle and transition tests |
+| 5 | Context domain, `content_md`, section parser | Exact content and section-read tests |
+| 6 | Plan domain and step model | Plan and step lifecycle tests |
+| 7 | Link snapshots, reverse queries, dangling-link validation | Link history and direction tests |
+| 8 | Bootstrap and `--changed-since` | Bounded payload and cursor tests |
+| 9 | History, prune, backup, restore, export | Recovery and retention tests |
+| 10 | sqlite-vec index, embedding provider, and semantic search | Index, reindex, and KNN tests |
+| 11 | Legacy importer and verification tooling | Fixture import and real-archive dry run |
+| 12 | CLI docs, skills, and agent instructions | Command examples and JSON contract tests |
+| 13 | Cutover, post-import indexing, and rollback rehearsal | Full archive import, index, search, and validation |
+
+### Phase 0: Crate and design alignment
+
+- Create `tools/repository-state/Cargo.toml` and `src/main.rs`.
+- Use `clap`, `rusqlite` with bundled SQLite, `serde`, `serde_json`, `sha2`,
+  `hex`, `time`, `thiserror`, `sqlite-vec`, and `ureq`.
+- Add the design fields listed above.
+- Add a `README.md` with build and test commands.
+
+### Phase 1: Database foundation
+
+- Implement configuration resolution, database open, permissions, WAL,
+  `foreign_keys`, and `busy_timeout`.
+- Implement ordered migrations in `schema_migrations`.
+- Implement `init` and `validate`.
+- Reject a missing database with `state-store-uninitialized` and a newer schema
+  with `state-store-schema-too-new`.
+- Test migration rollback and integrity checks.
+
+### Phase 2: Repository identity and actor
+
+- Port repository discovery from the legacy implementation for Git-only,
+  colocated Git and Jujutsu, Git-backed Jujutsu, and native Jujutsu.
+- Port `normalized_remote` and `repository_key` exactly so imported keys still
+  match.
+- Record every resolved root in `repository_roots`.
+- Resolve the current origin key and the legacy path key. If only the path-key
+  repository exists, adopt it to the origin key. Fail with
+  `repository-adoption-conflict` if both keys exist independently.
+- Implement actor resolution: `--actor`, `REPOSITORY_STATE_ACTOR`, then
+  `user@hostname`.
+- Test SSH and HTTPS forms, `.git` suffixes, default ports, worktrees, and path
+  fallback adoption.
+
+### Phase 3: Snapshot engine
+
+- Implement one append function that reads the current revision, checks
+  `--expected-revision`, validates size limits and transitions, inserts the next
+  snapshot, inserts a `changes` row, and records the request result.
+- Implement current views for todos, context topics, plans, and links.
+- Implement tombstones, restore, `history show`, and `history prune`.
+- Implement request lookup before revision validation. A matching request hash
+  returns the stored result; a mismatched hash fails with
+  `state-request-conflict`.
+- Test concurrent writers, duplicate revisions, idempotent retries, and tombstone
+  restore.
+
+### Phase 4: Todo domain
+
+- Implement add, edit, claim, block, waiting, deferred, resume, done, reopen,
+  remove, restore, read, list, and history.
+- Map `sort_order`, `tags_json`, `review_after`, and tombstones.
+- Enforce the todo transition matrix and size limits.
+- Verify owner filtering and scheduled-work visibility.
+
+### Phase 5: Context domain
+
+- Implement read, list, put, remove, restore, history, and migrate.
+- Store `content_md` exactly and derive `sections_json`.
+- Implement the Markdown section parser: ATX headings only, fenced code blocks
+  ignored, unique slug IDs, stable positions, `level` preserved.
+- Derive the topic title from the first H1 or the topic ID. Derive the summary
+  from the first non-heading paragraph, capped at 500 characters.
+- Test exact content round trips, code fences containing `#`, duplicate
+  headings, and section reads.
+
+### Phase 6: Plan domain
+
+- Implement plan and step lifecycle commands.
+- Preserve `mode`, `owner`, `retired_step_ids_json`, blocking and cancellation
+  reasons, verification, and `cancelled_at`.
+- Map legacy step status `completed` to `done`.
+- Enforce plan and step transition matrices, unique step IDs and positions, and
+  completion rules.
+
+### Phase 7: Links
+
+- Implement deterministic link IDs, live snapshots, tombstones, list, and reverse
+  queries.
+- Validate direction rules: `tracks`, `informed_by`, `references`, and
+  `supersedes`.
+- Report dangling targets as `state-dangling-link` during validation.
+- Test add, remove, re-add, duplicates, reversed directions, and missing
+  targets.
+
+### Phase 8: Bootstrap and change feed
+
+- Return the current `change_id`, owner-relevant actionable todos, status
+  counts, context index, and active plan headers.
+- Implement `--changed-since` from `changes` and resolve each changed record to
+  its current snapshot.
+- Enforce `LIMIT`, field selection, and the response byte ceiling.
+- Test waiting and deferred tasks, owners, empty repositories, and bounded
+  responses.
+
+### Phase 9: History, backup, and restore
+
+- Implement `history show`, `history prune`, `backup`, `restore`, and `export`.
+- Retain every snapshot by default. Prune only with explicit confirmation.
+- Use the SQLite backup API and include WAL state.
+- Refuse network filesystems and map I/O failures to `state-store-io`.
+- Test backup, restore, pruning, and WAL checkpoint behavior.
+
+### Phase 10: Semantic index and search
+
+- Add `sqlite-vec` and register `sqlite3_vec_init` once through
+  `sqlite3_auto_extension` before opening any connection.
+- Add `vector_meta`, `embedding_chunks`, and `vec_chunks`. Create `vec_chunks`
+  with the configured dimension when vector configuration is present.
+- Implement an `Embedder` trait with an OpenAI-compatible HTTP provider and a
+  deterministic fake provider for tests.
+- Add chunking for todos, context sections, and plans. Split sections longer
+  than 4 KiB at paragraph boundaries.
+- Implement `index`, `reindex`, `search`, and `vector status`.
+- Keep embedding calls outside state write transactions. Recheck the record
+  revision before committing an embedding and discard stale results.
+- Filter search to current revisions and exclude tombstones. Deduplicate results
+  by record and keep the best distance.
+- Require `reindex` when the embedding model or dimension changes.
+- Test extension registration, chunking, index idempotency, stale-revision
+  exclusion, tombstone exclusion, dimension mismatch, provider failure, and KNN
+  ranking.
+
+### Phase 11: Legacy importer
+
+- Implement `repository-state import-legacy --source PATH [--source PATH ...]
+  [--dry-run] [--json]`.
+- Require the target database to be initialized. Refuse to merge into a
+  non-empty target unless `--allow-merge` is passed.
+- Copy or back up each source database before reading so the source is never
+  modified. The importer writes state only; it does not embed during import.
+- Implement the mapping and reconstruction rules in the next section.
+- Add a `tools/verify_legacy_import.py` support script that compares the latest
+  legacy event for every record with the highest new snapshot and reports
+  mismatches.
+
+### Phase 12: CLI, docs, and skills
+
+- Finalize the command surface and JSON schemas.
+- Update `AGENTS.md`, `repository-state-workflows.md`, and the todo, context,
+  and plans skills to name the new binary as the source of truth.
+- Document the legacy import runbook and rollback procedure.
+- Add `--version` and a schema compatibility report.
+
+### Phase 13: Cutover, post-import indexing, and rollback rehearsal
+
+- Build the binary.
+- Freeze writes through the old MemPalace-backed commands.
+- Initialize a fresh database.
+- Dry-run the import from the active palace and the archive.
+- Import and validate.
+- Run `repository-state index --all` after validation to build the semantic
+  index from the imported current snapshots.
+- Verify `repository-state search` returns known todos, context topics, and
+  plans before switching agent instructions.
+- Compare counts and sample records.
+- Switch agent instructions and PATH entries to the new binary.
+- Keep the old palace and archive read-only for rollback.
+
+## Legacy Import Specification
+
+### Source handling
+
+- Accept a palace directory containing `logstream.sqlite3` or a direct database
+  path.
+- Copy the source database and any `-wal` and `-shm` sidecars to a temporary
+  directory, or use the SQLite backup API, before reading.
+- Require an `events` table. Reject a missing or unreadable source with
+  `state-import-source-invalid`.
+- Read only `todo.state`, `context.state`, and `plan.state` events. Report and
+  ignore checkpoint and adoption control events.
+- Derive `repository_key` from `metadata_json.repository_key`. Validate it
+  against the stream suffix `.../repository/<key>`.
+- Derive the record ID from the JSON body `id`. Validate it against the event
+  `correlation_id`.
+
+### Event ordering and revisions
+
+- Group events by `(repository_key, domain, record_id)`.
+- Sort each group by legacy order: `COALESCE(hlc, created_at)`,
+  `COALESCE(origin_replica, '')`, `COALESCE(origin_seq, 0)`, then event ID.
+- Assign per-record revisions 1 through N in that order.
+- Compute every per-record revision first, then insert snapshots and their
+  `changes` rows in legacy `created_at` order with event ID as the tiebreaker.
+  The global change feed then remains chronological.
+
+### Todo mapping
+
+| Legacy field | New field | Notes |
+| --- | --- | --- |
+| `schema_version` | none | Accept 1, 2, and 3 |
+| `id` | `todo_id` | Immutable |
+| `title` | `title` | Exact |
+| `description` | `description` | Exact |
+| `status` | `status` | Same status names |
+| `owner` | `owner` | Exact |
+| `tags` | `tags_json` | Preserve the normalized list |
+| `order` | `sort_order` | Exact integer |
+| `verification` | `verification` | Exact |
+| `blocking_reason` | `blocking_reason` | Exact |
+| `review_after` | `review_after` | v3; null for v1 and v2 |
+| `created_at` | `created_at` | Exact |
+| `updated_at` | `updated_at` | Exact |
+| `completed_at` | `completed_at` | Exact |
+| `removed_at` | `deleted_at` | Tombstone when non-null |
+| `links` | Link snapshots | Extracted in a second pass |
+
+Older schemas default absent fields: todo v1 and v2 get null `review_after`;
+todo v1 gets an empty link list; context v1 gets empty tags and links. Any tag
+that normalizes differently from its legacy value is rewritten to the normalized
+form and reported as an import warning.
+
+### Context mapping
+
+| Legacy field | New field | Notes |
+| --- | --- | --- |
+| `id` | `topic_id` | Immutable |
+| `content` | `content_md` | Exact Markdown |
+| `content` | `sections_json` | Derived by the section parser |
+| `status` | live or tombstone | `removed` sets `deleted_at` |
+| `tags` | `tags_json` | Preserve the normalized list |
+| `links` | Link snapshots | Extracted in a second pass |
+| `created_at` | `created_at` | Exact |
+| `updated_at` | `updated_at` | Exact |
+| `removed_at` | `deleted_at` | Tombstone when non-null |
+
+Title and summary are derived, not copied:
+
+- Title is the first H1 heading, or the topic ID when no H1 exists.
+- Summary is the first non-heading paragraph, whitespace-collapsed and capped at
+  500 characters.
+
+### Plan mapping
+
+| Legacy field | New field | Notes |
+| --- | --- | --- |
+| `id` | `plan_id` | Immutable |
+| `title` | `title` | Exact |
+| `objective` | `objective` | Exact |
+| `mode` | `mode` | `explicit` or `dynamic` |
+| `status` | `status` | Same status names |
+| `owner` | `owner` | Exact |
+| `tags` | `tags_json` | Preserve the normalized list |
+| `links` | Link snapshots | Extracted in a second pass |
+| `steps` | `steps_json` | Mapped per step |
+| `retired_step_ids` | `retired_step_ids_json` | Exact sorted list |
+| `blocking_reason` | `blocking_reason` | Exact |
+| `cancellation_reason` | `cancellation_reason` | Exact |
+| `verification` | `verification` | Exact |
+| `created_at` | `created_at` | Exact |
+| `updated_at` | `updated_at` | Exact |
+| `started_at` | `started_at` | Exact |
+| `completed_at` | `completed_at` | Exact |
+| `cancelled_at` | `cancelled_at` | Exact |
+| `removed_at` | `deleted_at` | Tombstone when non-null |
+
+Step mapping:
+
+| Legacy field | New field | Notes |
+| --- | --- | --- |
+| `id` | `id` | Immutable within the plan |
+| `description` | `title` | Exact text |
+| `status` | `status` | `completed` becomes `done` |
+| `verification` | `verification` | Exact |
+| `created_at` | `created_at` | Exact |
+| `updated_at` | `updated_at` | Exact |
+| `started_at` | `started_at` | Exact |
+| `completed_at` | `completed_at` | Exact |
+| array index | `position` | One-based |
+
+### Context section parser
+
+- Split on ATX headings (`#{1,6}` followed by whitespace).
+- Ignore heading-like lines inside fenced code blocks.
+- Content before the first heading becomes section `intro` with heading equal to
+  the derived title and level 0.
+- Each heading starts a section. The body runs until the next heading.
+- Section ID is the slugified heading. Duplicate slugs get `-2`, `-3`, and so
+  on.
+- Preserve heading level, body whitespace, and code blocks.
+- If there are no headings, create one section `content` with the derived title
+  and the full `content_md` as its body.
+
+### Link reconstruction
+
+- Legacy links use `{"type": ..., "target": {"kind": ..., "id": ...}}`.
+- Link ID is the first 24 hex characters of SHA-256 over canonical JSON
+  `[repository_id, source_domain, source_id, target_domain, target_id,
+  link_type]`.
+- Process links in a second pass after every record snapshot is inserted.
+- For each source record, walk its snapshots in revision order and diff the link
+  set against the previous snapshot.
+- Added link: append a live link snapshot. Removed link: append a tombstone.
+- Existing unchanged link: append nothing.
+- Use the source event time for the link snapshot `updated_at`. Keep the first
+  appearance time as `created_at`.
+- Insert links even when the target is missing, then report the dangling link in
+  the import summary and fail validation. The current archive has zero missing
+  targets.
+
+### Repository and actor mapping
+
+- Insert one `repositories` row per distinct legacy repository key.
+- Leave `origin_url` null when the legacy key does not prove an origin.
+- Leave `repository_roots` empty. The CLI fills roots and performs path-key
+  adoption when a workspace is first resolved.
+- Preserve the legacy `from_agent` value in imported `changes.actor` even when
+  it does not match the new `user@host` format. New writes use the normalized
+  actor.
+- Use the legacy metadata `action` when present; otherwise use `legacy-import`.
+- Use the legacy event `created_at` as `changes.occurred_at`.
+
+### Import transaction and idempotency
+
+- Run the whole import in one `BEGIN IMMEDIATE` transaction.
+- Insert record snapshots first, link snapshots second, then `legacy_imports`
+  rows.
+- On re-run, skip a legacy event whose `legacy_imports` mapping is identical.
+- Fail with `state-import-conflict` when a legacy event ID maps to different
+  data.
+- A failed import rolls back completely.
+
+### Dry-run report
+
+Report these fields without writing:
+
+- Source paths and event counts.
+- Counts by repository and domain.
+- Record counts and revision counts.
+- Distinct link tuples and dangling targets.
+- Unsupported schemas or malformed events.
+- Whether the target is empty and ready for import.
+
+### Post-import indexing
+
+Legacy import commits snapshots and changes only. After the import and
+`validate` pass, build the semantic index separately:
+
+```sh
+repository-state index --all --json
+repository-state vector status --json
+```
+
+`index --all` embeds every current todo, context section, and plan chunk. It must
+be idempotent. A failure leaves snapshots intact and reports pending chunks.
+`search --refresh` can be used later for incremental updates.
+
+## Test Plan
+
+- Unit tests for every command, transition, size limit, and error code.
+- Snapshot tests for highest-revision reads, tombstones, restore, and stale
+  revisions.
+- Request-ID tests for retry replay and conflicting reuse.
+- Repository identity tests for Git, Jujutsu, SSH, HTTPS, `.git`, default ports,
+  worktrees, path fallback, and adoption.
+- Context parser tests for headings, code fences, duplicate headings, no
+  headings, and exact `content_md` round trips.
+- Plan tests for `mode`, retired steps, step status mapping, and terminal plan
+  states.
+- Link tests for add, remove, re-add, duplicate creation, direction rules, and
+  dangling targets.
+- Bootstrap tests for owner filtering, waiting and deferred tasks, counts, and
+  response bounds.
+- History, prune, backup, restore, and WAL tests.
+- sqlite-vec tests with the fake embedder: chunking, index idempotency,
+  stale-revision exclusion, tombstone exclusion, dimension mismatch, model
+  change reindex, orphan vector detection, and KNN deduplication.
+- Provider failure tests proving indexing and search fail without changing
+  state.
+- Post-import indexing tests proving every imported current record is searchable
+  after `index --all`.
+- Legacy importer fixture tests covering every accepted schema version.
+- A real-archive dry run that asserts the expected counts.
+- A real-archive import into a temporary database followed by `validate` and the
+  verification script.
+- Re-running the import and asserting no new snapshots or changes.
+- CLI JSON contract tests for success and error responses.
+
+## Cutover Runbook
+
+```sh
+cargo build --release --manifest-path tools/repository-state/Cargo.toml
+
+repository-state init --json
+
+repository-state import-legacy \
+  --source "$HOME/.mempalace/palace" \
+  --source "$HOME/.mempalace/palace.pre-rebuild-20261105-144627" \
+  --dry-run --json
+
+repository-state import-legacy \
+  --source "$HOME/.mempalace/palace" \
+  --source "$HOME/.mempalace/palace.pre-rebuild-20261105-144627" \
+  --json
+
+repository-state validate --json
+repository-state index --all --json
+repository-state vector status --json
+repository-state search "repository state" --limit 5 --json
+repository-state bootstrap --owner "$USER@$HOSTNAME" --json
+repository-state todo read --all-repos --status all --json
+```
+
+Expected dry-run and import totals:
+
+| Item | Count |
+| --- | --- |
+| Legacy record events | 710 |
+| Todo snapshots | 435 |
+| Plan snapshots | 208 |
+| Context snapshots | 67 |
+| Todo records | 171 |
+| Plan records | 18 |
+| Context records | 23 |
+| Repositories | 9 |
+| Distinct link tuples | 62 |
+| Missing link targets | 0 |
+
+After validation, update `AGENTS.md`, the skills, and the installed command
+paths. Keep the old palace and archive unchanged. A rollback restores the old
+commands and loses any writes made only to the new store after cutover.
+
+## Risks and Mitigations
+
+- Content loss in context conversion: store `content_md` exactly and derive
+  sections from it.
+- Plan field loss: preserve every legacy plan and step field listed above.
+- Link loss: reconstruct link history from record snapshots in a second pass.
+- Path-key split: replicate legacy key derivation and adopt path-key
+  repositories when an origin appears.
+- Duplicate import: use `legacy_imports` and one transaction.
+- WAL source mutation: copy or back up the source before reading.
+- Unknown schema: fail closed with `state-import-unsupported-schema` and the
+  event ID.
+- Dangling links: report them and fail validation. The current archive has none.
+- Embedding provider unavailable: import and state stay valid, but `index` and
+  `search` fail closed until the provider is configured.
+- Embedding model or dimension change: require `reindex`; never mix vectors from
+  different models.
+- Stale search results: filter to current record revisions and report stale
+  chunks until `index` or `search --refresh` runs.
+- Large history: use indexes on current views and insert in batches only if the
+  single transaction becomes too large.
+
+## Deliverables
+
+- `tools/repository-state/` Rust crate and binary.
+- Schema migration including `legacy_imports`.
+- Legacy importer and dry-run report.
+- sqlite-vec semantic index, embedding provider, and search command.
+- Post-import indexing runbook and search verification.
+- Verification script for real-archive comparisons.
+- Updated design document with import-fidelity fields.
+- Updated AGENTS.md, workflow documentation, and skills.
+- Test suite and cutover runbook.
