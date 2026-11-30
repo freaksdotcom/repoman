@@ -1,75 +1,15 @@
 use serde::{Deserialize, Serialize};
 
-/// Lifecycle status for a todo.
+/// Unified lifecycle status for todos, plans, and plan steps.
+///
+/// All record types share this status set and the transition matrix in
+/// [`Status::can_transition_to`]. Waiting and deferred todos are represented as
+/// `Blocked`, and skipped steps as `Removed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TodoStatus {
-    Open,
-    InProgress,
-    Blocked,
-    Waiting,
-    Deferred,
-    Done,
-    Removed,
-}
-
-impl TodoStatus {
-    /// Returns true for statuses that are not tombstones.
-    pub const fn is_live(self) -> bool {
-        !matches!(self, Self::Removed)
-    }
-
-    /// Returns whether the command layer permits `next`.
-    ///
-    /// Restoring a removed todo is valid only back to the status it had before
-    /// removal. That comparison belongs to the restore command, which supplies
-    /// the prior status; this matrix accepts any live target from `Removed`.
-    pub const fn can_transition_to(self, next: Self) -> bool {
-        match self {
-            Self::Open => matches!(
-                next,
-                Self::InProgress | Self::Blocked | Self::Waiting | Self::Deferred | Self::Removed
-            ),
-            Self::InProgress => matches!(
-                next,
-                Self::Open
-                    | Self::Blocked
-                    | Self::Waiting
-                    | Self::Deferred
-                    | Self::Done
-                    | Self::Removed
-            ),
-            Self::Blocked => matches!(
-                next,
-                Self::Open | Self::InProgress | Self::Waiting | Self::Deferred | Self::Removed
-            ),
-            Self::Waiting => matches!(
-                next,
-                Self::Open | Self::InProgress | Self::Blocked | Self::Deferred | Self::Removed
-            ),
-            Self::Deferred => matches!(
-                next,
-                Self::Open | Self::InProgress | Self::Blocked | Self::Waiting | Self::Removed
-            ),
-            Self::Done => matches!(next, Self::Open | Self::Removed),
-            Self::Removed => matches!(
-                next,
-                Self::Open
-                    | Self::InProgress
-                    | Self::Blocked
-                    | Self::Waiting
-                    | Self::Deferred
-                    | Self::Done
-            ),
-        }
-    }
-}
-
-/// Lifecycle status for a plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PlanStatus {
+pub enum Status {
     Draft,
+    Open,
     Active,
     Blocked,
     Completed,
@@ -77,71 +17,47 @@ pub enum PlanStatus {
     Removed,
 }
 
-impl PlanStatus {
-    /// Returns true for completed and cancelled plans.
-    ///
-    /// Both statuses are terminal and cannot return to active. Removal and
-    /// restore are still allowed through [`PlanStatus::can_transition_to`].
-    pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Cancelled)
+impl Status {
+    /// Returns true for statuses that are not tombstones.
+    pub const fn is_live(self) -> bool {
+        !matches!(self, Self::Removed)
     }
 
-    /// Returns whether the command layer permits `next`.
+    /// Returns whether the shared state machine permits `next`.
     ///
-    /// Restoring a removed plan reapplies the prior live status. This matrix
-    /// accepts any live target from `Removed`; the restore command checks that
-    /// the target matches the snapshot before removal.
+    /// The matrix is identical for todos, plans, and plan steps. Reopening a
+    /// completed or cancelled record returns it to `open` or `active`.
+    /// Restoring a removed record reapplies its prior status, which the restore
+    /// command checks; this matrix accepts any live target from `Removed`.
     pub const fn can_transition_to(self, next: Self) -> bool {
         match self {
-            Self::Draft => matches!(next, Self::Active | Self::Cancelled | Self::Removed),
+            Self::Draft => matches!(
+                next,
+                Self::Open | Self::Active | Self::Cancelled | Self::Removed
+            ),
+            Self::Open => matches!(
+                next,
+                Self::Active | Self::Blocked | Self::Cancelled | Self::Removed
+            ),
             Self::Active => matches!(
                 next,
-                Self::Blocked | Self::Completed | Self::Cancelled | Self::Removed
+                Self::Open | Self::Blocked | Self::Completed | Self::Cancelled | Self::Removed
             ),
             Self::Blocked => matches!(
                 next,
-                Self::Active | Self::Completed | Self::Cancelled | Self::Removed
+                Self::Open | Self::Active | Self::Completed | Self::Cancelled | Self::Removed
             ),
-            Self::Completed | Self::Cancelled => matches!(next, Self::Removed),
+            Self::Completed => matches!(next, Self::Open | Self::Active | Self::Removed),
+            Self::Cancelled => matches!(next, Self::Open | Self::Active | Self::Removed),
             Self::Removed => matches!(
                 next,
-                Self::Draft | Self::Active | Self::Blocked | Self::Completed | Self::Cancelled
+                Self::Draft
+                    | Self::Open
+                    | Self::Active
+                    | Self::Blocked
+                    | Self::Completed
+                    | Self::Cancelled
             ),
-        }
-    }
-}
-
-/// Lifecycle status for one plan step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StepStatus {
-    Pending,
-    InProgress,
-    Blocked,
-    Done,
-    Skipped,
-}
-
-impl StepStatus {
-    /// Returns true for done and skipped steps.
-    pub const fn is_complete(self) -> bool {
-        matches!(self, Self::Done | Self::Skipped)
-    }
-
-    /// Returns whether the command layer permits `next`.
-    pub const fn can_transition_to(self, next: Self) -> bool {
-        match self {
-            Self::Pending => matches!(next, Self::InProgress | Self::Blocked | Self::Skipped),
-            Self::InProgress => matches!(
-                next,
-                Self::Pending | Self::Blocked | Self::Done | Self::Skipped
-            ),
-            Self::Blocked => matches!(
-                next,
-                Self::Pending | Self::InProgress | Self::Done | Self::Skipped
-            ),
-            Self::Done => matches!(next, Self::InProgress),
-            Self::Skipped => matches!(next, Self::Pending | Self::InProgress),
         }
     }
 }
@@ -151,49 +67,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn todo_transitions_follow_the_matrix() {
-        assert!(TodoStatus::Open.can_transition_to(TodoStatus::InProgress));
-        assert!(TodoStatus::InProgress.can_transition_to(TodoStatus::Done));
-        assert!(!TodoStatus::Open.can_transition_to(TodoStatus::Done));
-        assert!(!TodoStatus::Done.can_transition_to(TodoStatus::InProgress));
-        assert!(TodoStatus::Open.can_transition_to(TodoStatus::Removed));
-        assert!(TodoStatus::Removed.can_transition_to(TodoStatus::Open));
-        assert!(!TodoStatus::Removed.can_transition_to(TodoStatus::Removed));
-    }
-
-    #[test]
-    fn plan_transitions_follow_the_matrix() {
-        assert!(PlanStatus::Draft.can_transition_to(PlanStatus::Active));
-        assert!(PlanStatus::Active.can_transition_to(PlanStatus::Completed));
-        assert!(PlanStatus::Completed.can_transition_to(PlanStatus::Removed));
-        assert!(!PlanStatus::Draft.can_transition_to(PlanStatus::Completed));
-        assert!(!PlanStatus::Completed.can_transition_to(PlanStatus::Active));
-        assert!(!PlanStatus::Cancelled.can_transition_to(PlanStatus::Active));
-    }
-
-    #[test]
-    fn step_transitions_follow_the_matrix() {
-        assert!(StepStatus::Pending.can_transition_to(StepStatus::InProgress));
-        assert!(StepStatus::InProgress.can_transition_to(StepStatus::Done));
-        assert!(StepStatus::Done.can_transition_to(StepStatus::InProgress));
-        assert!(!StepStatus::Pending.can_transition_to(StepStatus::Done));
-        assert!(!StepStatus::Done.can_transition_to(StepStatus::Pending));
-        assert!(StepStatus::Skipped.can_transition_to(StepStatus::InProgress));
-    }
-
-    #[test]
     fn statuses_serialize_snake_case() {
         assert_eq!(
-            serde_json::to_string(&TodoStatus::InProgress).unwrap(),
-            "\"in_progress\""
+            serde_json::to_string(&Status::Active).unwrap(),
+            "\"active\""
         );
         assert_eq!(
-            serde_json::to_string(&PlanStatus::Draft).unwrap(),
-            "\"draft\""
+            serde_json::to_string(&Status::Cancelled).unwrap(),
+            "\"cancelled\""
         );
         assert_eq!(
-            serde_json::to_string(&StepStatus::Skipped).unwrap(),
-            "\"skipped\""
+            serde_json::to_string(&Status::Removed).unwrap(),
+            "\"removed\""
         );
+    }
+
+    #[test]
+    fn transitions_follow_the_shared_matrix() {
+        assert!(Status::Draft.can_transition_to(Status::Open));
+        assert!(Status::Open.can_transition_to(Status::Active));
+        assert!(Status::Active.can_transition_to(Status::Blocked));
+        assert!(Status::Active.can_transition_to(Status::Completed));
+        assert!(Status::Blocked.can_transition_to(Status::Completed));
+        assert!(Status::Completed.can_transition_to(Status::Active));
+        assert!(Status::Cancelled.can_transition_to(Status::Open));
+        assert!(Status::Removed.can_transition_to(Status::Draft));
+        assert!(!Status::Open.can_transition_to(Status::Completed));
+        assert!(!Status::Completed.can_transition_to(Status::Completed));
+        assert!(!Status::Removed.can_transition_to(Status::Removed));
     }
 }

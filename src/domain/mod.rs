@@ -1,9 +1,9 @@
 //! Core domain types for repository state.
 //!
-//! Every record is a full snapshot at a positive [`Revision`]. A tombstone is a
-//! snapshot whose `deleted_at` is set and whose status is `removed` where the
-//! domain has a status. These types perform no I/O; persistence maps them to the
-//! SQLite schema and back.
+//! Every record is a full snapshot at a positive [`Revision`]. Plans, context
+//! topics, and links mark tombstones with `deleted_at`; todos use status
+//! `deleted` and `completed_at`. These types perform no I/O; persistence maps
+//! them to the SQLite schema and back.
 
 mod actor;
 mod context;
@@ -22,11 +22,5 @@ pub use id::{PlanId, RepositoryId, RepositoryKey, Revision, SectionId, StepId, T
 pub use link::{Link, LinkDomain, LinkId, LinkType, RecordRef};
 pub use plan::{Plan, PlanMode, PlanStep};
 pub use repository::Repository;
-pub use status::{PlanStatus, StepStatus, TodoStatus};
+pub use status::Status;
 pub use todo::Todo;
-
-/// An RFC 3339 timestamp stored as text in the database.
-///
-/// The alias keeps the domain model independent of the SQLite text
-/// representation while preserving timezone information.
-pub type Timestamp = time::OffsetDateTime;

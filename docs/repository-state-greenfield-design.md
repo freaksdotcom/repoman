@@ -186,7 +186,7 @@ CREATE TABLE todo_snapshots (
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL CHECK (status IN (
-        'open', 'in_progress', 'blocked', 'waiting', 'deferred', 'done', 'removed'
+        'draft', 'open', 'active', 'blocked', 'completed', 'cancelled', 'removed'
     )),
     owner TEXT,
     sort_order INTEGER NOT NULL DEFAULT 0,
@@ -196,20 +196,21 @@ CREATE TABLE todo_snapshots (
     tags_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    started_at TEXT,
     completed_at TEXT,
-    deleted_at TEXT,
     PRIMARY KEY (repository_id, todo_id, revision),
     CHECK (revision > 0),
-    CHECK (status <> 'done' OR (completed_at IS NOT NULL AND verification IS NOT NULL)),
-    CHECK (status NOT IN ('waiting', 'deferred') OR review_after IS NOT NULL),
-    CHECK (status <> 'removed' OR deleted_at IS NOT NULL),
-    CHECK (deleted_at IS NULL OR status = 'removed')
+    CHECK (status <> 'completed' OR (completed_at IS NOT NULL AND verification IS NOT NULL)),
+    CHECK (status <> 'removed' OR completed_at IS NOT NULL)
 );
 
 CREATE TABLE context_topic_snapshots (
     repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
     topic_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN (
+        'draft', 'open', 'active', 'blocked', 'completed', 'cancelled', 'removed'
+    )),
     title TEXT NOT NULL,
     summary TEXT NOT NULL DEFAULT '',
     content_md TEXT NOT NULL,
@@ -219,7 +220,9 @@ CREATE TABLE context_topic_snapshots (
     updated_at TEXT NOT NULL,
     deleted_at TEXT,
     PRIMARY KEY (repository_id, topic_id, revision),
-    CHECK (revision > 0)
+    CHECK (revision > 0),
+    CHECK (status <> 'removed' OR deleted_at IS NOT NULL),
+    CHECK (deleted_at IS NULL OR status = 'removed')
 );
 
 CREATE TABLE plan_snapshots (
@@ -229,7 +232,7 @@ CREATE TABLE plan_snapshots (
     title TEXT NOT NULL,
     objective TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN (
-        'draft', 'active', 'blocked', 'completed', 'cancelled', 'removed'
+        'draft', 'open', 'active', 'blocked', 'completed', 'cancelled', 'removed'
     )),
     mode TEXT NOT NULL DEFAULT 'explicit' CHECK (mode IN ('explicit', 'dynamic')),
     owner TEXT,
@@ -344,8 +347,8 @@ Nested collections are stored as JSON in the owning snapshot:
 `context_topic_snapshots.content_md` is the canonical Markdown. `sections_json`
 is a derived index parsed from it.
 
-Plan steps are a distinct Rust type, not untyped JSON. `PlanStep` and
-`StepStatus` define the fields, status values, ordering, and transition rules.
+Plan steps are a distinct Rust type, not untyped JSON. `PlanStep` and the shared
+`Status` type define the fields, allowed values, ordering, and transition rules.
 The typed value is serialized into `steps_json` inside the plan snapshot. Steps
 are not a separate table or independently versioned entity in v1.
 
@@ -366,10 +369,12 @@ snapshots. The snapshots remain the source of truth.
   `revision + 1`, and appends one `changes` row.
 - No command updates a snapshot row in place.
 - Current views select the highest revision for each record.
-- A deletion appends a snapshot with `deleted_at` set and the full content
-  retained. Todos and plans also use status `removed`.
-- A restore reads the most recent live snapshot, clears `deleted_at`, restores
-  the prior status for todos and plans, and appends it at the next revision.
+- A deletion appends a snapshot with the full content retained. Todos set
+  status `removed` and `completed_at`; plans and context topics set status
+  `removed` and `deleted_at`. Links set `deleted_at`.
+- A restore reads the most recent live snapshot, reapplies the prior status, and
+  clears the terminal timestamp: `completed_at` for todos, `deleted_at` for plans,
+  context topics, and links. It appends the result at the next revision.
 - Removed IDs are never reused. Restore the existing record instead.
 - Queries exclude tombstones by default. `--include-deleted` includes them.
 - `--expected-revision` on an edit fails with `state-stale-revision` when the
@@ -391,8 +396,8 @@ WHERE s.revision = (
 ```
 
 The same pattern defines `current_context_topics`, `current_plans`, and
-`current_links`. A query that wants live records filters
-`deleted_at IS NULL`.
+`current_links`. A query that wants live records filters `status <> 'removed'`
+for todos, plans, and context topics, and `deleted_at IS NULL` for links.
 
 ## Semantic Search
 
@@ -500,15 +505,20 @@ through the normal domain commands before acting on it.
 
 ### Todos
 
-- Statuses: open, in progress, blocked, waiting, deferred, done, removed.
-- A done todo requires `completed_at` and verification evidence.
-- Waiting and deferred todos require `review_after`.
-- Claiming sets status to in progress and records the owner.
-- The default list excludes tombstones and scheduled records whose review time
-  has not arrived.
+- Uses the shared status set: draft, open, active, blocked, completed,
+  cancelled, removed.
+- A completed todo requires `completed_at` and verification evidence.
+- A removed todo sets `completed_at` to the removal time and retains the full
+  content.
+- Waiting and deferred work is stored as `blocked`; `review_after` carries the
+  scheduled time and hides the record from the default list until it arrives.
+- Entering active sets `started_at` when it is unset.
+- Claiming sets status to active and records the owner.
+- The default list excludes removed todos and scheduled records whose review
+  time has not arrived.
 - Allowed transitions are validated before the new snapshot is written. A
-  reopened done todo returns to open. A restored todo returns to its status
-  before removal.
+  reopened completed todo returns to open and clears `completed_at`. A restored
+  todo returns to its status before removal and clears `completed_at`.
 
 ### Context
 
@@ -519,19 +529,21 @@ through the normal domain commands before acting on it.
 - Section parsing recognizes ATX headings only. A setext heading underline
   remains part of the preceding section body.
 - Updating a topic appends one full topic snapshot, not per-section rows.
-- Removed topics are tombstones and are excluded from default reads.
+- Context topics use the shared status set. A removed topic sets status
+  `removed` and `deleted_at`, and is excluded from default reads.
 
 ### Plans
 
-- Statuses: draft, active, blocked, completed, cancelled, removed.
+- Uses the shared status set: draft, open, active, blocked, completed,
+  cancelled, removed.
 - Each plan snapshot carries its complete ordered step list.
-- Steps are validated through the distinct `PlanStep` type and `StepStatus`
-  enum before serialization. Unknown fields are rejected.
+- Steps are validated through the distinct `PlanStep` type and the shared
+  `Status` enum before serialization. Unknown fields are rejected.
 - Step IDs are stable within a plan and positions are unique per plan.
 - Reordering rewrites the plan snapshot in one transaction.
 - An active plan requires `started_at`; a completed plan requires
   `completed_at`.
-- Completing a plan requires every non-skipped step to be done.
+- Completing a plan requires every non-removed step to be completed.
 
 ### Links
 
@@ -553,21 +565,20 @@ through the normal domain commands before acting on it.
 The command layer validates transitions before appending a snapshot. An
 unlisted transition fails with `state-invalid-transition`.
 
-- Todos: open to in_progress, blocked, waiting, deferred, or removed;
-  in_progress to open, blocked, waiting, deferred, done, or removed; blocked to
-  open, in_progress, waiting, deferred, or removed; waiting to open, in_progress,
-  blocked, deferred, or removed; deferred to open, in_progress, blocked, waiting,
-  or removed; done to open or removed; removed to the previous live status.
-- Plans: draft to active, cancelled, or removed; active to blocked, completed,
-  cancelled, or removed; blocked to active, completed, cancelled, or removed;
-  completed or cancelled to removed; removed to the previous live status.
-- Plan steps: pending to in_progress, blocked, or skipped; in_progress to
-  pending, blocked, done, or skipped; blocked to pending, in_progress, done, or
-  skipped; done to in_progress; skipped to pending or in_progress.
-- Context topics and links: live to deleted, and deleted to restored.
+Todos, plans, context topics, and plan steps share one state machine:
 
-Restore reads the most recent live snapshot and reapplies its status. Completed
-and cancelled plans are terminal and cannot return to active.
+- draft to open, active, cancelled, or removed
+- open to active, blocked, cancelled, or removed
+- active to open, blocked, completed, cancelled, or removed
+- blocked to open, active, completed, cancelled, or removed
+- completed to open, active, or removed
+- cancelled to open, active, or removed
+- removed to any live status
+
+Links use only live and deleted states. Restore reads the most recent live
+snapshot and reapplies its status. A restored todo clears
+`completed_at`; a restored plan, context topic, or link clears `deleted_at`. A
+removed record can be restored only to its status before removal.
 
 ## Command Surface
 
@@ -686,7 +697,8 @@ fails with `state-store-uninitialized` when the database is absent.
 - Schema version compatibility.
 - Exactly one highest revision per record.
 - Positive, unique revisions per record.
-- Tombstone rows that set `deleted_at`, and live rows that do not.
+- Tombstones: todos have status `removed` and `completed_at`; plans and context
+  topics have status `removed` and `deleted_at`; links have `deleted_at`.
 - Required fields and status invariants.
 - Valid JSON shapes for sections, steps, and tags.
 - Dangling links and invalid link targets.

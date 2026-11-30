@@ -53,6 +53,7 @@ before the importer is implemented.
 
 - `context_topic_snapshots.content_md TEXT NOT NULL` stores the exact legacy
   Markdown. `sections_json` is a derived index, not the canonical content.
+- `context_topic_snapshots` gains `status` using the shared `Status` set.
 - `sections_json` objects add `level` alongside `id`, `heading`, `body_md`, and
   `position`.
 - `plan_snapshots` adds `mode`, `owner`, `retired_step_ids_json`,
@@ -107,7 +108,7 @@ snapshots that have no legacy event.
   `repository-state` so it produces the `repository-state` binary, or add
   `[[bin]] name = "repository-state"`.
 - Use `clap`, `rusqlite` with bundled SQLite, `serde`, `serde_json`, `sha2`,
-  `hex`, `time`, `thiserror`, `sqlite-vec`, and `ureq`.
+  `hex`, `chrono`, `thiserror`, `sqlite-vec`, and `ureq`.
 - Add the design fields listed above.
 - Add a `README.md` with build and test commands.
 - Run `cargo test` from `~/src/repo_state_tools/`.
@@ -154,14 +155,17 @@ snapshots that have no legacy event.
 
 - Implement add, edit, claim, block, waiting, deferred, resume, done, reopen,
   remove, restore, read, list, and history.
+- `waiting` and `deferred` set status `blocked` with `review_after`; `done`
+  sets status `completed`.
 - Map `sort_order`, `tags_json`, `review_after`, and tombstones.
-- Enforce the todo transition matrix and size limits.
+- Enforce the shared status transition matrix and size limits.
 - Verify owner filtering and scheduled-work visibility.
 
 ### Phase 5: Context domain
 
 - Implement read, list, put, remove, restore, history, and migrate.
 - Store `content_md` exactly and derive `sections_json`.
+- Map legacy `current` to `active` and legacy `removed` to `removed`.
 - Implement the Markdown section parser: ATX headings only, fenced code blocks
   ignored, unique slug IDs, stable positions, `level` preserved.
 - Derive the topic title from the first H1 or the topic ID. Derive the summary
@@ -174,9 +178,10 @@ snapshots that have no legacy event.
 - Implement plan and step lifecycle commands.
 - Preserve `mode`, `owner`, `retired_step_ids_json`, blocking and cancellation
   reasons, verification, and `cancelled_at`.
-- Map legacy step status `completed` to `done`.
-- Enforce plan and step transition matrices, unique step IDs and positions, and
-  completion rules.
+- Map legacy step status `pending` to `draft`, `in_progress` to `active`,
+  `completed` to `completed`, and `skipped` to `removed`.
+- Enforce the shared status transition matrix, unique step IDs and positions,
+  and completion rules.
 
 ### Phase 7: Links
 
@@ -195,7 +200,7 @@ snapshots that have no legacy event.
 - Implement `--changed-since` from `changes` and resolve each changed record to
   its current snapshot.
 - Enforce `LIMIT`, field selection, and the response byte ceiling.
-- Test waiting and deferred tasks, owners, empty repositories, and bounded
+- Test blocked scheduled tasks, owners, empty repositories, and bounded
   responses.
 
 ### Phase 9: History, backup, and restore
@@ -300,7 +305,7 @@ snapshots that have no legacy event.
 | `id` | `todo_id` | Immutable |
 | `title` | `title` | Exact |
 | `description` | `description` | Exact |
-| `status` | `status` | Same status names |
+| `status` | `status` | `in_progress` to `active`, `done` to `completed`, `waiting` and `deferred` to `blocked`; `removed_at` becomes `removed` |
 | `owner` | `owner` | Exact |
 | `tags` | `tags_json` | Preserve the normalized list |
 | `order` | `sort_order` | Exact integer |
@@ -310,17 +315,18 @@ snapshots that have no legacy event.
 | `created_at` | `created_at` | Exact |
 | `updated_at` | `updated_at` | Exact |
 | `completed_at` | `completed_at` | Exact |
-| `removed_at` | `deleted_at` | Tombstone when non-null |
+| `removed_at` | `completed_at` | When non-null, set status `removed` and overwrite `completed_at` with this value |
 | `links` | Link snapshots | Extracted in a second pass |
 
-Older schemas default absent fields: todo v1 and v2 get null `review_after`;
-todo v1 gets an empty link list; context v1 gets empty tags and links. Any tag
-that normalizes differently from its legacy value is rewritten to the normalized
-form and reported as an import warning.
+Older schemas default absent fields: todo v1 and v2 get null `review_after` and
+null `started_at`; todo v1 gets an empty link list; context v1 gets empty tags
+and links. Legacy events never carry `started_at`, so imported todos leave it
+null; new writes set it when a todo first enters `active`. Any tag that
+normalizes differently from its legacy value is rewritten to the normalized form
+and reported as an import warning.
 
-A v1 or v2 todo with status `waiting` or `deferred` has no `review_after` and
-fails closed with `state-import-unsupported-schema`. The current archive has no
-such record.
+A v1 or v2 todo with status `waiting` or `deferred` maps to `blocked`. The
+current archive has no such record.
 
 ### Context mapping
 
@@ -329,7 +335,7 @@ such record.
 | `id` | `topic_id` | Immutable |
 | `content` | `content_md` | Exact Markdown |
 | `content` | `sections_json` | Derived by the section parser |
-| `status` | live or tombstone | `removed` sets `deleted_at` |
+| `status` | `status` | `current` to `active`; `removed` to `removed` and sets `deleted_at` |
 | `tags` | `tags_json` | Preserve the normalized list |
 | `links` | Link snapshots | Extracted in a second pass |
 | `created_at` | `created_at` | Exact |
@@ -372,7 +378,7 @@ Step mapping:
 | --- | --- | --- |
 | `id` | `id` | Immutable within the plan |
 | `description` | `title` | Exact text |
-| `status` | `status` | `completed` becomes `done` |
+| `status` | `status` | `pending` to `draft`, `in_progress` to `active`, `completed` to `completed`, `skipped` to `removed` |
 | `verification` | `verification` | Exact |
 | `created_at` | `created_at` | Exact |
 | `updated_at` | `updated_at` | Exact |
@@ -480,13 +486,13 @@ be idempotent. A failure leaves snapshots intact and reports pending chunks.
 - Request-ID tests for retry replay and conflicting reuse.
 - Repository identity tests for Git, Jujutsu, SSH, HTTPS, `.git`, default ports,
   worktrees, path fallback, and adoption.
-- Context parser tests for headings, code fences, duplicate headings, no
-  headings, and exact `content_md` round trips.
-- Plan tests for `mode`, retired steps, step status mapping, and terminal plan
-  states.
+- Context tests for status mapping, headings, code fences, duplicate headings,
+  no headings, and exact `content_md` round trips.
+- Plan tests for `mode`, retired steps, step status mapping, and completion
+  rules.
 - Link tests for add, remove, re-add, duplicate creation, direction rules, and
   dangling targets.
-- Bootstrap tests for owner filtering, waiting and deferred tasks, counts, and
+- Bootstrap tests for owner filtering, blocked scheduled tasks, counts, and
   response bounds.
 - History, prune, backup, restore, and WAL tests.
 - sqlite-vec tests with the fake embedder: chunking, index idempotency,

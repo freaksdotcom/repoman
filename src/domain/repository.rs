@@ -1,6 +1,7 @@
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{RepositoryId, RepositoryKey, Timestamp};
+use crate::domain::{RepositoryId, RepositoryKey};
 
 /// One repository row.
 ///
@@ -12,7 +13,7 @@ pub struct Repository {
     pub repository_key: RepositoryKey,
     pub origin_url: Option<String>,
     pub superseded_by: Option<RepositoryId>,
-    pub created_at: Timestamp,
+    pub created_at: DateTime<Utc>,
 }
 
 impl Repository {

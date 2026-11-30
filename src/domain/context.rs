@@ -1,9 +1,10 @@
 use std::fmt;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::domain::{Revision, SectionId, Timestamp, TopicId};
+use crate::domain::{Revision, SectionId, Status, TopicId};
 
 /// Heading level for a context section.
 ///
@@ -71,26 +72,29 @@ pub struct ContextSection {
 pub struct ContextTopic {
     pub topic_id: TopicId,
     pub revision: Revision,
+    pub status: Status,
     pub title: String,
     pub summary: String,
     pub content_md: String,
     pub sections: Vec<ContextSection>,
     pub tags: Vec<String>,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-    pub deleted_at: Option<Timestamp>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 impl ContextTopic {
     /// Returns true when this snapshot is not a tombstone.
     pub fn is_live(&self) -> bool {
-        self.deleted_at.is_none()
+        self.deleted_at.is_none() && self.status.is_live()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::{Revision, TopicId};
+    use chrono::{DateTime, Utc};
 
     #[test]
     fn heading_levels_stop_at_six() {
@@ -103,5 +107,24 @@ mod tests {
             serde_json::to_string(&HeadingLevel::new(2).unwrap()).unwrap(),
             "2"
         );
+    }
+
+    #[test]
+    fn removed_topic_is_not_live() {
+        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
+        let topic = ContextTopic {
+            topic_id: TopicId::new("t1"),
+            revision: Revision::FIRST,
+            status: Status::Removed,
+            title: "title".to_owned(),
+            summary: String::new(),
+            content_md: String::new(),
+            sections: Vec::new(),
+            tags: Vec::new(),
+            created_at: at,
+            updated_at: at,
+            deleted_at: Some(at),
+        };
+        assert!(!topic.is_live());
     }
 }

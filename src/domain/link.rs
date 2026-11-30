@@ -1,9 +1,10 @@
 use std::fmt;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::domain::{PlanId, RepositoryKey, Revision, Timestamp, TodoId, TopicId};
+use crate::domain::{PlanId, RepositoryKey, Revision, TodoId, TopicId};
 
 /// Domain of one endpoint of a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -155,9 +156,9 @@ pub struct Link {
     pub source: RecordRef,
     pub target: RecordRef,
     pub link_type: LinkType,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-    pub deleted_at: Option<Timestamp>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 impl Link {

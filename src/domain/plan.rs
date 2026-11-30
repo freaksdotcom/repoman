@@ -1,6 +1,7 @@
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{PlanId, PlanStatus, Revision, StepId, StepStatus, Timestamp};
+use crate::domain::{PlanId, Revision, Status, StepId};
 
 /// How a plan's steps are managed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -30,19 +31,19 @@ impl PlanMode {
 pub struct PlanStep {
     pub id: StepId,
     pub title: String,
-    pub status: StepStatus,
+    pub status: Status,
     pub position: u32,
     pub verification: Option<String>,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-    pub started_at: Option<Timestamp>,
-    pub completed_at: Option<Timestamp>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
 }
 
 impl PlanStep {
-    /// Returns true when the step is done or skipped.
+    /// Returns true when the step is completed.
     pub const fn is_complete(&self) -> bool {
-        self.status.is_complete()
+        matches!(self.status, Status::Completed)
     }
 }
 
@@ -53,7 +54,7 @@ pub struct Plan {
     pub revision: Revision,
     pub title: String,
     pub objective: String,
-    pub status: PlanStatus,
+    pub status: Status,
     pub mode: PlanMode,
     /// Stored owner text. New writes normalize through actor identity, but
     /// legacy imports preserve values such as `root` that are not `user@host`.
@@ -64,27 +65,27 @@ pub struct Plan {
     pub blocking_reason: Option<String>,
     pub cancellation_reason: Option<String>,
     pub verification: Option<String>,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-    pub started_at: Option<Timestamp>,
-    pub completed_at: Option<Timestamp>,
-    pub cancelled_at: Option<Timestamp>,
-    pub deleted_at: Option<Timestamp>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub cancelled_at: Option<DateTime<Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 impl Plan {
     /// Returns true when this snapshot is not a tombstone.
     pub fn is_live(&self) -> bool {
-        self.deleted_at.is_none() && !matches!(self.status, PlanStatus::Removed)
+        self.deleted_at.is_none() && self.status != Status::Removed
     }
 
-    /// Returns true when every non-skipped step is done.
+    /// Returns true when every non-removed step is completed.
     ///
     /// Completing a plan requires this to hold.
     pub fn can_complete(&self) -> bool {
         self.steps
             .iter()
-            .filter(|step| step.status != StepStatus::Skipped)
-            .all(|step| step.status == StepStatus::Done)
+            .filter(|step| step.status != Status::Removed)
+            .all(|step| step.status == Status::Completed)
     }
 }
