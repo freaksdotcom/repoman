@@ -104,7 +104,9 @@ language-neutral if this decision is revisited.
   `user@hostname`.
 - The normalized form is `user@host`, with a lowercase host, trimmed
   whitespace, no control characters, and a 128-character ceiling.
-- Todo owners use the same normalized identity as actors.
+- New todo and plan owner values use the same normalized identity as actors.
+  Imported legacy owners are stored as text, because legacy values such as
+  `root` are not in `user@host` form.
 - Every `changes` row and request row stores the normalized actor.
 - A write that cannot resolve an actor fails with `state-actor-unresolved`.
   Read commands do not require an actor.
