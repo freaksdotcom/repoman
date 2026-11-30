@@ -87,8 +87,14 @@ language-neutral if this decision is revisited.
   path.
 - `repository_roots` records every root or worktree seen for a repository.
 - When a local-path repository gains an origin, adoption updates
-  `repositories.repository_key` and `origin_url` in one transaction. If the
-  origin key already exists, adoption fails with `repository-adoption-conflict`.
+  `repositories.repository_key` and `origin_url` in one transaction.
+- Adoption fails with `repository-adoption-conflict` only when both keys have a
+  live snapshot for the same `(domain, record_id)`. Tombstone-only overlap is
+  not a conflict.
+- When the origin key already exists and the path key has no live records,
+  adoption sets `repositories.superseded_by` on the path key, copies its
+  `repository_roots` to the origin, and leaves the historical tombstones in
+  place. Reads resolve a superseded key to the origin.
 - Child rows keep the same `repository_id`, so adoption never rewrites domain
   tables.
 
@@ -107,14 +113,15 @@ language-neutral if this decision is revisited.
 
 - Titles are limited to 200 characters.
 - Todo descriptions are limited to 16 KiB.
-- A context topic is limited to 1 MiB total, 256 KiB per section, and 100
-  sections.
+- A context topic's canonical `content_md` is limited to 1 MiB. It may carry at
+  most 100 derived sections, and each section body is limited to 256 KiB. The
+  derived `sections_json` does not count against the 1 MiB canonical limit.
 - A plan objective is limited to 4 KiB, with at most 100 steps.
 - A record may carry at most 32 tags.
 - A record may carry at most 256 links.
 - A single embedding chunk is limited to 4 KiB of UTF-8 text. Longer sections
   are split at paragraph boundaries.
-- Limits apply to the complete snapshot being written, not to the delta.
+- Limits apply to the complete record being written, not to the delta.
 - A write that exceeds a limit fails with `state-limit-exceeded` and names the
   field and limit in structured details.
 
@@ -134,6 +141,7 @@ CREATE TABLE repositories (
     repository_id INTEGER PRIMARY KEY,
     repository_key TEXT NOT NULL UNIQUE,
     origin_url TEXT,
+    superseded_by INTEGER REFERENCES repositories(repository_id),
     created_at TEXT NOT NULL
 );
 
@@ -202,6 +210,7 @@ CREATE TABLE context_topic_snapshots (
     revision INTEGER NOT NULL,
     title TEXT NOT NULL,
     summary TEXT NOT NULL DEFAULT '',
+    content_md TEXT NOT NULL,
     sections_json TEXT NOT NULL DEFAULT '[]',
     tags_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
@@ -220,12 +229,19 @@ CREATE TABLE plan_snapshots (
     status TEXT NOT NULL CHECK (status IN (
         'draft', 'active', 'blocked', 'completed', 'cancelled', 'removed'
     )),
+    mode TEXT NOT NULL DEFAULT 'explicit' CHECK (mode IN ('explicit', 'dynamic')),
+    owner TEXT,
     steps_json TEXT NOT NULL DEFAULT '[]',
+    retired_step_ids_json TEXT NOT NULL DEFAULT '[]',
     tags_json TEXT NOT NULL DEFAULT '[]',
+    blocking_reason TEXT,
+    cancellation_reason TEXT,
+    verification TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
     completed_at TEXT,
+    cancelled_at TEXT,
     deleted_at TEXT,
     PRIMARY KEY (repository_id, plan_id, revision),
     CHECK (revision > 0),
@@ -274,12 +290,15 @@ CREATE TABLE embedding_chunks (
 );
 
 CREATE VIRTUAL TABLE vec_chunks USING vec0(
-    embedding float[384]
+    embedding float[384],
+    repository_id INTEGER partition key,
+    domain TEXT,
+    record_id TEXT
 );
 
 CREATE INDEX changes_repository_idx
     ON changes(repository_id, change_id);
-CREATE INDEX changes_record_idx
+CREATE UNIQUE INDEX changes_record_revision_uq
     ON changes(repository_id, domain, record_id, record_revision);
 CREATE INDEX todo_snapshots_current_idx
     ON todo_snapshots(repository_id, todo_id, revision DESC);
@@ -314,11 +333,14 @@ Nested collections are stored as JSON in the owning snapshot:
 
 - `todo_snapshots.tags_json` is an array of tag strings.
 - `context_topic_snapshots.sections_json` is an array of objects with `id`,
-  `heading`, `body_md`, and `position`.
+  `heading`, `level`, `body_md`, and `position`.
 - `plan_snapshots.steps_json` is an array of objects with `id`, `title`,
   `status`, `position`, `verification`, `created_at`, `updated_at`,
   `started_at`, and `completed_at`.
 - `plan_snapshots.tags_json` is an array of tag strings.
+
+`context_topic_snapshots.content_md` is the canonical Markdown. `sections_json`
+is a derived index parsed from it.
 
 Plan steps are a distinct Rust type, not untyped JSON. `PlanStep` and
 `StepStatus` define the fields, status values, ordering, and transition rules.
@@ -423,8 +445,8 @@ record-level chunks. `chunk_index` orders split pieces of one section.
   vector tables are rebuilt.
 - `search --refresh` runs an incremental `index` before querying. Plain `search`
   uses the existing index and reports the number of stale chunks.
-- Search joins `embedding_chunks` to the current views, requires a matching
-  `record_revision`, and excludes tombstones.
+- Search joins `embedding_chunks` to the current views and excludes tombstones.
+  A chunk whose `record_revision` is not current is returned with `stale: true`.
 
 ### Search behavior
 
@@ -432,16 +454,28 @@ record-level chunks. `chunk_index` orders split pieces of one section.
 [--refresh] [--json]` embeds the query with the configured model and runs:
 
 ```sql
+-- Generated with only the requested filters present. The pinned sqlite-vec
+-- version determines whether KNN uses k = ? or ORDER BY distance LIMIT ?.
 SELECT rowid, distance
 FROM vec_chunks
 WHERE embedding MATCH ?
-ORDER BY distance
-LIMIT ?;
+  AND k = ?
+  AND repository_id = ?
+  AND domain = ?
+ORDER BY distance;
 ```
 
+The KNN scan pre-filters by repository and domain. Freshness is checked after
+the scan by joining to the current views, because `record_revision` metadata is
+not updated on state edits. The query over-fetches
+`min(4096, max(N * 4, 64))` candidates, deduplicates by record keeping the best
+distance, and truncates to `N`. A high stale count can return fewer than `N`
+results.
+
 Results return the domain, record ID, section ID, revision, distance, title,
-and a text snippet. Multiple chunks from the same record are deduplicated by
-keeping the best distance. `N` is capped at sqlite-vec's 4096 KNN limit.
+a text snippet, and a `stale` flag. Stale chunks are returned flagged rather
+than silently omitted, so an edited record still appears until `index` or
+`search --refresh` runs. `N` is capped at sqlite-vec's 4096 KNN limit.
 
 Search results are a discovery aid. A caller reads the exact record and revision
 through the normal domain commands before acting on it.
@@ -450,7 +484,9 @@ through the normal domain commands before acting on it.
 
 - Add the `sqlite-vec` crate and register `sqlite3_vec_init` once through
   `sqlite3_auto_extension` before opening a connection.
-- `vec_chunks` is a `vec0` virtual table with one `float[N]` column.
+- `vec_chunks` is a `vec0` virtual table with one `float[N]` embedding column
+  plus `repository_id` (partition key), `domain`, and `record_id` metadata
+  columns.
 - `embedding_chunks.rowid` is the rowid stored in `vec_chunks`.
 - sqlite-vec does not support `INSERT OR REPLACE`. Replacing an embedding deletes
   the existing vector row and inserts a new one.
@@ -478,6 +514,8 @@ through the normal domain commands before acting on it.
 - Section IDs are stable within a topic and supplied by the writer. Missing
   sections are deleted from the next snapshot; new sections require new IDs.
 - Duplicate headings are allowed when section IDs differ.
+- Section parsing recognizes ATX headings only. A setext heading underline
+  remains part of the preceding section body.
 - Updating a topic appends one full topic snapshot, not per-section rows.
 - Removed topics are tombstones and are excluded from default reads.
 
@@ -495,8 +533,9 @@ through the normal domain commands before acting on it.
 
 ### Links
 
-- A link ID is a deterministic digest of repository, source, target, and link
-  type, so creating the same link twice is idempotent.
+- A link ID is a deterministic digest of `repository_key`, source domain and
+  ID, target domain and ID, and link type. The same link created twice is
+  idempotent, and the ID survives a fresh import or merge.
 - Creating a link that is already live returns the current link without
   appending a revision. Creating a link whose current revision is a tombstone
   appends a live snapshot at the next revision.
@@ -538,6 +577,8 @@ accept `--actor`, `--expected-revision`, and `--request-id`.
 repository-state init
 repository-state bootstrap --owner OWNER [--changed-since CHANGE_ID]
 repository-state validate
+repository-state import-legacy --source PATH [--source PATH ...] [--dry-run]
+                               [--allow-merge] [--on-conflict skip|fail] [--json]
 repository-state backup --to PATH
 repository-state restore --from PATH
 repository-state export --format json|markdown --to PATH
@@ -604,8 +645,10 @@ fails with `state-store-uninitialized` when the database is absent.
 - Every revision is retained indefinitely by default. The tool never prunes
   history automatically.
 - `history show RECORD` lists revisions, timestamps, actions, and actors.
-- `history prune --keep N` keeps the latest N revisions per record. It never
-  removes the current revision and requires explicit confirmation.
+- `history prune --keep N --yes` keeps the latest N revisions per record. It
+  never removes the current revision and requires the `--yes` confirmation.
+- Pruning is irreversible. `legacy_imports` rows survive pruning, so re-running
+  the importer will not restore a pruned revision.
 - Snapshot pruning does not remove `changes` rows. The change feed remains
   available unless a separate change-log prune is added later.
 - The vector index is derived and rebuildable with `reindex`. A backup may
@@ -652,12 +695,18 @@ fails with `state-store-uninitialized` when the database is absent.
 - Embedding rows that reference a revision newer than the record's current
   revision.
 - Chunk text larger than the configured 4 KiB ceiling.
+- `content_md` over 1 MiB, more than 100 sections, or a section body over
+  256 KiB.
+- Duplicate `changes` rows for one `(repository_id, domain, record_id,
+  record_revision)`.
 
 Structured errors use a stable code and exit status 2. Examples include
 `state-store-uninitialized`, `state-store-schema-too-new`, `state-store-busy`,
 `state-invalid-record`, `state-stale-revision`, `state-request-conflict`, `state-dangling-link`,
 `state-actor-unresolved`, `state-invalid-transition`, `state-limit-exceeded`,
-`state-store-io`, `state-embedding-unconfigured`, `state-embedding-unavailable`,
+`state-store-io`, `state-import-source-invalid`,
+`state-import-unsupported-schema`, `state-import-conflict`,
+`state-embedding-unconfigured`, `state-embedding-unavailable`,
 `state-vector-model-mismatch`, `state-vector-unavailable`, and
 `state-response-too-large`.
 

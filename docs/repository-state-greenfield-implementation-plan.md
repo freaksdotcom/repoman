@@ -23,15 +23,18 @@ against a fixture database and the real archive.
 
 ## Success Criteria
 
-- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and
-  `cargo test` pass.
+- From `~/src/repo_state_tools/`, `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, and `cargo test` pass.
 - `repository-state init` creates the designed schema and current views.
 - `repository-state import-legacy` imports the archive and active palace with
   idempotent re-runs.
-- The archive's 710 record events become 710 record snapshots: 435 todo, 208
+- The archive's 710 record events become 710 snapshot rows: 435 todo, 208
   plan, and 67 context.
-- The import produces 171 todo records, 18 plan records, 23 context records,
-  and 9 repositories.
+- Those rows form 171 todo, 19 plan, and 27 context
+  `(repository_id, record_id)` keys across 9 repositories.
+- Of those keys, 171 todo, 18 plan, and 23 context have a live current snapshot.
+  The other 1 plan and 4 context keys are tombstone-only duplicates of live
+  records under another repository key.
 - The import reconstructs 62 distinct link tuples. The current archive has zero
   missing link targets.
 - Every latest snapshot matches the latest legacy event for its record after
@@ -45,8 +48,8 @@ against a fixture database and the real archive.
 
 ## Design Adjustments for Legacy Fidelity
 
-Add these fields before implementing the importer. Update the design document
-and schema migration in the same change.
+These fields are in the design document. The schema migration must include them
+before the importer is implemented.
 
 - `context_topic_snapshots.content_md TEXT NOT NULL` stores the exact legacy
   Markdown. `sections_json` is a derived index, not the canonical content.
@@ -54,10 +57,9 @@ and schema migration in the same change.
   `position`.
 - `plan_snapshots` adds `mode`, `owner`, `retired_step_ids_json`,
   `blocking_reason`, `cancellation_reason`, `verification`, and `cancelled_at`.
-- `steps_json` objects add `created_at`, `updated_at`, and `started_at` in
-  addition to `id`, `title`, `status`, `position`, `verification`, and
-  `completed_at`.
-- Add `legacy_imports` for importer idempotency.
+- `steps_json` objects carry `id`, `title`, `status`, `position`,
+  `verification`, `created_at`, `updated_at`, `started_at`, and `completed_at`.
+- Add `legacy_imports` to map source events and detect import conflicts.
 - Add `vector_meta`, `embedding_chunks`, and `vec_chunks` for the sqlite-vec
   index.
 - Add the embedding provider configuration and the `sqlite-vec` auto-extension.
@@ -76,13 +78,15 @@ CREATE TABLE legacy_imports (
 
 `legacy_imports` maps each legacy event to the snapshot it produced. A repeated
 import skips an identical mapping and fails with `state-import-conflict` if the
-same event ID maps to different data.
+same event ID maps to different data. Snapshot primary keys and the unique
+changes index are the second idempotency guard, including for derived link
+snapshots that have no legacy event.
 
 ## Implementation Phases
 
 | Phase | Deliverable | Verification |
 | --- | --- | --- |
-| 0 | Design adjustments and Rust crate under `tools/repository-state/` | `cargo check` on an empty crate |
+| 0 | Design adjustments and Rust crate at `~/src/repo_state_tools/` | `cargo check` on the crate |
 | 1 | SQLite open, migrations, `init`, `validate` | Schema and integrity tests |
 | 2 | Repository identity, canonical keys, adoption, actor identity | Git and Jujutsu fixture tests |
 | 3 | Snapshot engine, current views, revisions, tombstones, requests | Snapshot, stale-revision, and idempotency tests |
@@ -99,11 +103,14 @@ same event ID maps to different data.
 
 ### Phase 0: Crate and design alignment
 
-- Create `tools/repository-state/Cargo.toml` and `src/main.rs`.
+- Work in the existing crate at `~/src/repo_state_tools/`. Name the package
+  `repository-state` so it produces the `repository-state` binary, or add
+  `[[bin]] name = "repository-state"`.
 - Use `clap`, `rusqlite` with bundled SQLite, `serde`, `serde_json`, `sha2`,
   `hex`, `time`, `thiserror`, `sqlite-vec`, and `ureq`.
 - Add the design fields listed above.
 - Add a `README.md` with build and test commands.
+- Run `cargo test` from `~/src/repo_state_tools/`.
 
 ### Phase 1: Database foundation
 
@@ -222,15 +229,18 @@ same event ID maps to different data.
 ### Phase 11: Legacy importer
 
 - Implement `repository-state import-legacy --source PATH [--source PATH ...]
-  [--dry-run] [--json]`.
+  [--dry-run] [--allow-merge] [--on-conflict skip|fail] [--json]`.
 - Require the target database to be initialized. Refuse to merge into a
-  non-empty target unless `--allow-merge` is passed.
+  non-empty target unless `--allow-merge` is passed. Merge maps
+  `repository_key` to an existing `repository_id` when present, otherwise
+  inserts a new repository. A colliding live record with different content
+  fails with `state-import-conflict` unless `--on-conflict=skip` is set.
 - Copy or back up each source database before reading so the source is never
   modified. The importer writes state only; it does not embed during import.
 - Implement the mapping and reconstruction rules in the next section.
-- Add a `tools/verify_legacy_import.py` support script that compares the latest
-  legacy event for every record with the highest new snapshot and reports
-  mismatches.
+- Add a `~/src/repo_state_tools/tools/verify_legacy_import.py` support script
+  that compares the latest legacy event for every record with the highest new
+  snapshot and reports mismatches.
 
 ### Phase 12: CLI, docs, and skills
 
@@ -308,6 +318,10 @@ todo v1 gets an empty link list; context v1 gets empty tags and links. Any tag
 that normalizes differently from its legacy value is rewritten to the normalized
 form and reported as an import warning.
 
+A v1 or v2 todo with status `waiting` or `deferred` has no `review_after` and
+fails closed with `state-import-unsupported-schema`. The current archive has no
+such record.
+
 ### Context mapping
 
 | Legacy field | New field | Notes |
@@ -370,6 +384,7 @@ Step mapping:
 
 - Split on ATX headings (`#{1,6}` followed by whitespace).
 - Ignore heading-like lines inside fenced code blocks.
+- Treat setext headings as body text. Only ATX headings start a section.
 - Content before the first heading becomes section `intro` with heading equal to
   the derived title and level 0.
 - Each heading starts a section. The body runs until the next heading.
@@ -383,18 +398,22 @@ Step mapping:
 
 - Legacy links use `{"type": ..., "target": {"kind": ..., "id": ...}}`.
 - Link ID is the first 24 hex characters of SHA-256 over canonical JSON
-  `[repository_id, source_domain, source_id, target_domain, target_id,
-  link_type]`.
-- Process links in a second pass after every record snapshot is inserted.
-- For each source record, walk its snapshots in revision order and diff the link
-  set against the previous snapshot.
+  `[repository_key, source_domain, source_id, target_domain, target_id,
+  link_type]`. `repository_key` is the durable identity; the integer
+  `repository_id` is reassigned on a fresh import or merge.
+- Assign link revisions in memory before writing. After record revisions are
+  known, walk each `(repository_key, source_domain, source_id)` in revision
+  order and diff the link set against the previous snapshot, assigning link
+  revisions 1..M to added and removed links.
 - Added link: append a live link snapshot. Removed link: append a tombstone.
-- Existing unchanged link: append nothing.
+  Existing unchanged link: append nothing.
 - Use the source event time for the link snapshot `updated_at`. Keep the first
   appearance time as `created_at`.
 - Insert links even when the target is missing, then report the dangling link in
   the import summary and fail validation. The current archive has zero missing
   targets.
+- Emit one `changes` row per link snapshot with `domain='link'`,
+  `action='legacy-import-link'`, and the source snapshot timestamp.
 
 ### Repository and actor mapping
 
@@ -402,6 +421,9 @@ Step mapping:
 - Leave `origin_url` null when the legacy key does not prove an origin.
 - Leave `repository_roots` empty. The CLI fills roots and performs path-key
   adoption when a workspace is first resolved.
+- The importer does not auto-merge cross-key records. It reports them in the
+  dry run; the CLI adoption rule handles tombstone-only path keys and fails
+  only on live collisions.
 - Preserve the legacy `from_agent` value in imported `changes.actor` even when
   it does not match the new `user@host` format. New writes use the normalized
   actor.
@@ -411,10 +433,15 @@ Step mapping:
 ### Import transaction and idempotency
 
 - Run the whole import in one `BEGIN IMMEDIATE` transaction.
-- Insert record snapshots first, link snapshots second, then `legacy_imports`
-  rows.
-- On re-run, skip a legacy event whose `legacy_imports` mapping is identical.
-- Fail with `state-import-conflict` when a legacy event ID maps to different
+- Compute all record and link revisions in memory, then insert snapshots and
+  their `changes` rows in global `occurred_at` order with event ID as the
+  tiebreaker.
+- Insert every snapshot and `changes` row with
+  `INSERT ... ON CONFLICT DO NOTHING`. The changes table has a unique index on
+  `(repository_id, domain, record_id, record_revision)`, so re-runs do not
+  duplicate records or links.
+- Write `legacy_imports` rows for the source events. Skip an identical mapping;
+  fail with `state-import-conflict` when the same event ID maps to different
   data.
 - A failed import rolls back completely.
 
@@ -424,7 +451,9 @@ Report these fields without writing:
 
 - Source paths and event counts.
 - Counts by repository and domain.
-- Record counts and revision counts.
+- `snapshot_rows`, `record_keys`, `live_record_keys`, and
+  `tombstone_only_record_keys`.
+- `multi_key_record_ids` and whether any record has more than one live copy.
 - Distinct link tuples and dangling targets.
 - Unsupported schemas or malformed events.
 - Whether the target is empty and ready for import.
@@ -468,7 +497,9 @@ be idempotent. A failure leaves snapshots intact and reports pending chunks.
 - Post-import indexing tests proving every imported current record is searchable
   after `index --all`.
 - Legacy importer fixture tests covering every accepted schema version.
-- A real-archive dry run that asserts the expected counts.
+- A real-archive dry run asserting 710 snapshot rows, 19 plan and 27 context
+  record keys, 18 plan and 23 context live records, 5 tombstone-only keys, and
+  9 repositories.
 - A real-archive import into a temporary database followed by `validate` and the
   verification script.
 - Re-running the import and asserting no new snapshots or changes.
@@ -477,7 +508,7 @@ be idempotent. A failure leaves snapshots intact and reports pending chunks.
 ## Cutover Runbook
 
 ```sh
-cargo build --release --manifest-path tools/repository-state/Cargo.toml
+cargo build --release --manifest-path ~/src/repo_state_tools/Cargo.toml
 
 repository-state init --json
 
@@ -499,17 +530,25 @@ repository-state bootstrap --owner "$USER@$HOSTNAME" --json
 repository-state todo read --all-repos --status all --json
 ```
 
+The active palace `logstream.sqlite3` currently has no committed record events;
+the counts below come from the archive. The dry run reports per-source counts
+before importing.
+
 Expected dry-run and import totals:
 
 | Item | Count |
 | --- | --- |
 | Legacy record events | 710 |
-| Todo snapshots | 435 |
-| Plan snapshots | 208 |
-| Context snapshots | 67 |
-| Todo records | 171 |
-| Plan records | 18 |
-| Context records | 23 |
+| Todo snapshot rows | 435 |
+| Plan snapshot rows | 208 |
+| Context snapshot rows | 67 |
+| Todo record keys | 171 |
+| Plan record keys | 19 |
+| Context record keys | 27 |
+| Todo live records | 171 |
+| Plan live records | 18 |
+| Context live records | 23 |
+| Tombstone-only keys | 5 |
 | Repositories | 9 |
 | Distinct link tuples | 62 |
 | Missing link targets | 0 |
@@ -524,9 +563,10 @@ commands and loses any writes made only to the new store after cutover.
   sections from it.
 - Plan field loss: preserve every legacy plan and step field listed above.
 - Link loss: reconstruct link history from record snapshots in a second pass.
-- Path-key split: replicate legacy key derivation and adopt path-key
-  repositories when an origin appears.
-- Duplicate import: use `legacy_imports` and one transaction.
+- Path-key split: replicate legacy key derivation. Adoption fails only on live
+  collisions and supersedes tombstone-only path keys.
+- Duplicate import: precompute revisions, use `ON CONFLICT DO NOTHING` with the
+  unique changes index, and keep `legacy_imports` for conflict detection.
 - WAL source mutation: copy or back up the source before reading.
 - Unknown schema: fail closed with `state-import-unsupported-schema` and the
   event ID.
@@ -542,7 +582,7 @@ commands and loses any writes made only to the new store after cutover.
 
 ## Deliverables
 
-- `tools/repository-state/` Rust crate and binary.
+- `~/src/repo_state_tools/` Rust crate and binary.
 - Schema migration including `legacy_imports`.
 - Legacy importer and dry-run report.
 - sqlite-vec semantic index, embedding provider, and search command.
