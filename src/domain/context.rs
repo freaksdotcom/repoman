@@ -80,13 +80,14 @@ pub struct ContextTopic {
     pub tags: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-    pub deleted_at: Option<DateTime<Utc>>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
 }
 
 impl ContextTopic {
     /// Returns true when this snapshot is not a tombstone.
     pub fn is_live(&self) -> bool {
-        self.deleted_at.is_none() && self.status.is_live()
+        self.status.is_live()
     }
 }
 
@@ -123,7 +124,8 @@ mod tests {
             tags: Vec::new(),
             created_at: at,
             updated_at: at,
-            deleted_at: Some(at),
+            started_at: None,
+            completed_at: Some(at),
         };
         assert!(!topic.is_live());
     }

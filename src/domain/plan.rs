@@ -69,14 +69,12 @@ pub struct Plan {
     pub updated_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub completed_at: Option<DateTime<Utc>>,
-    pub cancelled_at: Option<DateTime<Utc>>,
-    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 impl Plan {
     /// Returns true when this snapshot is not a tombstone.
     pub fn is_live(&self) -> bool {
-        self.deleted_at.is_none() && self.status != Status::Removed
+        self.status.is_live()
     }
 
     /// Returns true when every non-removed step is completed.

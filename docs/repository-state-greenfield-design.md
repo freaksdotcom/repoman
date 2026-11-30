@@ -201,7 +201,7 @@ CREATE TABLE todo_snapshots (
     PRIMARY KEY (repository_id, todo_id, revision),
     CHECK (revision > 0),
     CHECK (status <> 'completed' OR (completed_at IS NOT NULL AND verification IS NOT NULL)),
-    CHECK (status <> 'removed' OR completed_at IS NOT NULL)
+    CHECK (status NOT IN ('completed', 'cancelled', 'removed') OR completed_at IS NOT NULL)
 );
 
 CREATE TABLE context_topic_snapshots (
@@ -218,11 +218,11 @@ CREATE TABLE context_topic_snapshots (
     tags_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    deleted_at TEXT,
+    started_at TEXT,
+    completed_at TEXT,
     PRIMARY KEY (repository_id, topic_id, revision),
     CHECK (revision > 0),
-    CHECK (status <> 'removed' OR deleted_at IS NOT NULL),
-    CHECK (deleted_at IS NULL OR status = 'removed')
+    CHECK (status NOT IN ('completed', 'cancelled', 'removed') OR completed_at IS NOT NULL)
 );
 
 CREATE TABLE plan_snapshots (
@@ -246,20 +246,19 @@ CREATE TABLE plan_snapshots (
     updated_at TEXT NOT NULL,
     started_at TEXT,
     completed_at TEXT,
-    cancelled_at TEXT,
-    deleted_at TEXT,
     PRIMARY KEY (repository_id, plan_id, revision),
     CHECK (revision > 0),
     CHECK (status <> 'active' OR started_at IS NOT NULL),
-    CHECK (status <> 'completed' OR completed_at IS NOT NULL),
-    CHECK (status <> 'removed' OR deleted_at IS NOT NULL),
-    CHECK (deleted_at IS NULL OR status = 'removed')
+    CHECK (status NOT IN ('completed', 'cancelled', 'removed') OR completed_at IS NOT NULL)
 );
 
 CREATE TABLE link_snapshots (
     repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
     link_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN (
+        'draft', 'open', 'active', 'blocked', 'completed', 'cancelled', 'removed'
+    )),
     source_domain TEXT NOT NULL CHECK (source_domain IN ('todo', 'context', 'plan')),
     source_id TEXT NOT NULL,
     target_domain TEXT NOT NULL CHECK (target_domain IN ('todo', 'context', 'plan')),
@@ -269,9 +268,11 @@ CREATE TABLE link_snapshots (
     )),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    deleted_at TEXT,
+    started_at TEXT,
+    completed_at TEXT,
     PRIMARY KEY (repository_id, link_id, revision),
-    CHECK (revision > 0)
+    CHECK (revision > 0),
+    CHECK (status NOT IN ('completed', 'cancelled', 'removed') OR completed_at IS NOT NULL)
 );
 
 CREATE TABLE vector_meta (
@@ -369,12 +370,10 @@ snapshots. The snapshots remain the source of truth.
   `revision + 1`, and appends one `changes` row.
 - No command updates a snapshot row in place.
 - Current views select the highest revision for each record.
-- A deletion appends a snapshot with the full content retained. Todos set
-  status `removed` and `completed_at`; plans and context topics set status
-  `removed` and `deleted_at`. Links set `deleted_at`.
+- A deletion appends a snapshot with the full content retained. Every record
+  type sets status `removed` and stores the deletion time in `completed_at`.
 - A restore reads the most recent live snapshot, reapplies the prior status, and
-  clears the terminal timestamp: `completed_at` for todos, `deleted_at` for plans,
-  context topics, and links. It appends the result at the next revision.
+  clears `completed_at`. It appends the result at the next revision.
 - Removed IDs are never reused. Restore the existing record instead.
 - Queries exclude tombstones by default. `--include-deleted` includes them.
 - `--expected-revision` on an edit fails with `state-stale-revision` when the
@@ -397,7 +396,7 @@ WHERE s.revision = (
 
 The same pattern defines `current_context_topics`, `current_plans`, and
 `current_links`. A query that wants live records filters `status <> 'removed'`
-for todos, plans, and context topics, and `deleted_at IS NULL` for links.
+for every record type.
 
 ## Semantic Search
 
@@ -530,7 +529,7 @@ through the normal domain commands before acting on it.
   remains part of the preceding section body.
 - Updating a topic appends one full topic snapshot, not per-section rows.
 - Context topics use the shared status set. A removed topic sets status
-  `removed` and `deleted_at`, and is excluded from default reads.
+  `removed` and `completed_at`, and is excluded from default reads.
 
 ### Plans
 
@@ -541,8 +540,8 @@ through the normal domain commands before acting on it.
   `Status` enum before serialization. Unknown fields are rejected.
 - Step IDs are stable within a plan and positions are unique per plan.
 - Reordering rewrites the plan snapshot in one transaction.
-- An active plan requires `started_at`; a completed plan requires
-  `completed_at`.
+- An active plan requires `started_at`; completed, cancelled, and removed plans
+  require `completed_at`.
 - Completing a plan requires every non-removed step to be completed.
 
 ### Links
@@ -558,14 +557,15 @@ through the normal domain commands before acting on it.
 - `references` permits any direction.
 - `supersedes` requires matching source and target domains.
 - The target must exist and not be removed when the link is created.
-- Removing a link appends a tombstone snapshot for that link ID.
+- A live link uses status `active`. Removing a link sets status `removed` and
+  `completed_at`.
 
 ## Status Transitions
 
 The command layer validates transitions before appending a snapshot. An
 unlisted transition fails with `state-invalid-transition`.
 
-Todos, plans, context topics, and plan steps share one state machine:
+Todos, plans, context topics, plan steps, and links share one state machine:
 
 - draft to open, active, cancelled, or removed
 - open to active, blocked, cancelled, or removed
@@ -575,10 +575,9 @@ Todos, plans, context topics, and plan steps share one state machine:
 - cancelled to open, active, or removed
 - removed to any live status
 
-Links use only live and deleted states. Restore reads the most recent live
-snapshot and reapplies its status. A restored todo clears
-`completed_at`; a restored plan, context topic, or link clears `deleted_at`. A
-removed record can be restored only to its status before removal.
+Restore reads the most recent live snapshot, reapplies its status, and clears
+`completed_at`. A removed record can be restored only to its status before
+removal.
 
 ## Command Surface
 
@@ -697,8 +696,7 @@ fails with `state-store-uninitialized` when the database is absent.
 - Schema version compatibility.
 - Exactly one highest revision per record.
 - Positive, unique revisions per record.
-- Tombstones: todos have status `removed` and `completed_at`; plans and context
-  topics have status `removed` and `deleted_at`; links have `deleted_at`.
+- Tombstones: every record type has status `removed` and `completed_at`.
 - Required fields and status invariants.
 - Valid JSON shapes for sections, steps, and tags.
 - Dangling links and invalid link targets.

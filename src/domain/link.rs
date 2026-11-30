@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::domain::{PlanId, RepositoryKey, Revision, TodoId, TopicId};
+use crate::domain::{PlanId, RepositoryKey, Revision, Status, TodoId, TopicId};
 
 /// Domain of one endpoint of a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -153,18 +153,20 @@ impl fmt::Display for LinkId {
 pub struct Link {
     pub link_id: LinkId,
     pub revision: Revision,
+    pub status: Status,
     pub source: RecordRef,
     pub target: RecordRef,
     pub link_type: LinkType,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-    pub deleted_at: Option<DateTime<Utc>>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
 }
 
 impl Link {
     /// Returns true when this snapshot is not a tombstone.
     pub fn is_live(&self) -> bool {
-        self.deleted_at.is_none()
+        self.status.is_live()
     }
 }
 

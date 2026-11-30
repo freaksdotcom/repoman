@@ -57,7 +57,10 @@ before the importer is implemented.
 - `sections_json` objects add `level` alongside `id`, `heading`, `body_md`, and
   `position`.
 - `plan_snapshots` adds `mode`, `owner`, `retired_step_ids_json`,
-  `blocking_reason`, `cancellation_reason`, `verification`, and `cancelled_at`.
+  `blocking_reason`, `cancellation_reason`, and `verification`.
+- All snapshot record types use `created_at`, `updated_at`, `started_at`, and
+  `completed_at`. `cancelled_at` and `deleted_at` are removed; terminal events
+  set `completed_at`.
 - `steps_json` objects carry `id`, `title`, `status`, `position`,
   `verification`, `created_at`, `updated_at`, `started_at`, and `completed_at`.
 - Add `legacy_imports` to map source events and detect import conflicts.
@@ -177,7 +180,7 @@ snapshots that have no legacy event.
 
 - Implement plan and step lifecycle commands.
 - Preserve `mode`, `owner`, `retired_step_ids_json`, blocking and cancellation
-  reasons, verification, and `cancelled_at`.
+  reasons, and verification. Map legacy `cancelled_at` to `completed_at`.
 - Map legacy step status `pending` to `draft`, `in_progress` to `active`,
   `completed` to `completed`, and `skipped` to `removed`.
 - Enforce the shared status transition matrix, unique step IDs and positions,
@@ -335,12 +338,12 @@ current archive has no such record.
 | `id` | `topic_id` | Immutable |
 | `content` | `content_md` | Exact Markdown |
 | `content` | `sections_json` | Derived by the section parser |
-| `status` | `status` | `current` to `active`; `removed` to `removed` and sets `deleted_at` |
+| `status` | `status` | `current` to `active`; `removed` to `removed` and sets `completed_at` |
 | `tags` | `tags_json` | Preserve the normalized list |
 | `links` | Link snapshots | Extracted in a second pass |
 | `created_at` | `created_at` | Exact |
 | `updated_at` | `updated_at` | Exact |
-| `removed_at` | `deleted_at` | Tombstone when non-null |
+| `removed_at` | `completed_at` | When non-null, set status `removed` and use as the terminal time |
 
 Title and summary are derived, not copied:
 
@@ -369,8 +372,8 @@ Title and summary are derived, not copied:
 | `updated_at` | `updated_at` | Exact |
 | `started_at` | `started_at` | Exact |
 | `completed_at` | `completed_at` | Exact |
-| `cancelled_at` | `cancelled_at` | Exact |
-| `removed_at` | `deleted_at` | Tombstone when non-null |
+| `cancelled_at` | `completed_at` | When non-null and status is `cancelled`, use as the terminal time |
+| `removed_at` | `completed_at` | When non-null, set status `removed` and overwrite `completed_at` with this value |
 
 Step mapping:
 
@@ -411,8 +414,10 @@ Step mapping:
   known, walk each `(repository_key, source_domain, source_id)` in revision
   order and diff the link set against the previous snapshot, assigning link
   revisions 1..M to added and removed links.
-- Added link: append a live link snapshot. Removed link: append a tombstone.
-  Existing unchanged link: append nothing.
+- Added link: append a live link snapshot with status `active`, `started_at`
+  set to the first appearance time, and `completed_at` null.
+- Removed link: append a snapshot with status `removed` and `completed_at` set
+  to the removal time. Existing unchanged link: append nothing.
 - Use the source event time for the link snapshot `updated_at`. Keep the first
   appearance time as `created_at`.
 - Insert links even when the target is missing, then report the dangling link in
