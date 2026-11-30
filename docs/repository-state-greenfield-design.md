@@ -115,9 +115,8 @@ language-neutral if this decision is revisited.
 
 - Titles are limited to 200 characters.
 - Todo descriptions are limited to 16 KiB.
-- A context topic's canonical `content_md` is limited to 1 MiB. It may carry at
-  most 100 derived sections, and each section body is limited to 256 KiB. The
-  derived `sections_json` does not count against the 1 MiB canonical limit.
+- A context topic is limited to 100 sections and 1 MiB of total section body
+  text, with each section body limited to 256 KiB.
 - A plan objective is limited to 4 KiB, with at most 100 steps.
 - A record may carry at most 32 tags.
 - A record may carry at most 256 links.
@@ -213,7 +212,6 @@ CREATE TABLE context_topic_snapshots (
     )),
     title TEXT NOT NULL,
     summary TEXT NOT NULL DEFAULT '',
-    content_md TEXT NOT NULL,
     sections_json TEXT NOT NULL DEFAULT '[]',
     tags_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
@@ -237,7 +235,6 @@ CREATE TABLE plan_snapshots (
     mode TEXT NOT NULL DEFAULT 'explicit' CHECK (mode IN ('explicit', 'dynamic')),
     owner TEXT,
     steps_json TEXT NOT NULL DEFAULT '[]',
-    retired_step_ids_json TEXT NOT NULL DEFAULT '[]',
     tags_json TEXT NOT NULL DEFAULT '[]',
     blocking_reason TEXT,
     cancellation_reason TEXT,
@@ -339,14 +336,14 @@ Nested collections are stored as JSON in the owning snapshot:
 
 - `todo_snapshots.tags_json` is an array of tag strings.
 - `context_topic_snapshots.sections_json` is an array of objects with `id`,
-  `heading`, `level`, `body_md`, and `position`.
+  `heading`, `level`, and `body_md`.
 - `plan_snapshots.steps_json` is an array of objects with `id`, `title`,
-  `status`, `position`, `verification`, `created_at`, `updated_at`,
+  `status`, `verification`, `created_at`, `updated_at`,
   `started_at`, and `completed_at`.
 - `plan_snapshots.tags_json` is an array of tag strings.
 
-`context_topic_snapshots.content_md` is the canonical Markdown. `sections_json`
-is a derived index parsed from it.
+`sections_json` is the canonical ordered structure for a context topic. Section
+bodies are rich text and are not parsed to recover the section list.
 
 Plan steps are a distinct Rust type, not untyped JSON. `PlanStep` and the shared
 `Status` type define the fields, allowed values, ordering, and transition rules.
@@ -359,7 +356,7 @@ transaction, so plan history, restore, and concurrency control stay simple.
 Separate step storage is deferred until steps need independent concurrency,
 their own history or links, or cross-plan queries.
 
-Exact section and step reads parse the owning snapshot. If tag filtering or
+Exact section and step reads deserialize the owning snapshot. If tag filtering or
 reverse link queries become slow, add derived index tables rebuilt from current
 snapshots. The snapshots remain the source of truth.
 
@@ -522,11 +519,11 @@ through the normal domain commands before acting on it.
 ### Context
 
 - Each topic snapshot carries its complete ordered section list.
+- The section list is the canonical structure. Section bodies are rich text and
+  are not parsed to recover headings or ordering.
 - Section IDs are stable within a topic and supplied by the writer. Missing
   sections are deleted from the next snapshot; new sections require new IDs.
 - Duplicate headings are allowed when section IDs differ.
-- Section parsing recognizes ATX headings only. A setext heading underline
-  remains part of the preceding section body.
 - Updating a topic appends one full topic snapshot, not per-section rows.
 - Context topics use the shared status set. A removed topic sets status
   `removed` and `completed_at`, and is excluded from default reads.
@@ -538,7 +535,7 @@ through the normal domain commands before acting on it.
 - Each plan snapshot carries its complete ordered step list.
 - Steps are validated through the distinct `PlanStep` type and the shared
   `Status` enum before serialization. Unknown fields are rejected.
-- Step IDs are stable within a plan and positions are unique per plan.
+- Step IDs are stable within a plan. Step order is the order of the step list.
 - Reordering rewrites the plan snapshot in one transaction.
 - An active plan requires `started_at`; completed, cancelled, and removed plans
   require `completed_at`.
@@ -700,15 +697,15 @@ fails with `state-store-uninitialized` when the database is absent.
 - Required fields and status invariants.
 - Valid JSON shapes for sections, steps, and tags.
 - Dangling links and invalid link targets.
-- Duplicate section IDs, step IDs, or step positions.
+- Duplicate section IDs or step IDs.
 - Removed records that still appear as active link targets.
 - `embedding_chunks` rows whose dimensions do not match `vector_meta`.
 - `embedding_chunks` rows without a matching `vec_chunks` row, or the reverse.
 - Embedding rows that reference a revision newer than the record's current
   revision.
 - Chunk text larger than the configured 4 KiB ceiling.
-- `content_md` over 1 MiB, more than 100 sections, or a section body over
-  256 KiB.
+- More than 100 sections, total section body text over 1 MiB, or a section body
+  over 256 KiB.
 - Duplicate `changes` rows for one `(repository_id, domain, record_id,
   record_revision)`.
 

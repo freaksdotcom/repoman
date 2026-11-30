@@ -51,18 +51,17 @@ against a fixture database and the real archive.
 These fields are in the design document. The schema migration must include them
 before the importer is implemented.
 
-- `context_topic_snapshots.content_md TEXT NOT NULL` stores the exact legacy
-  Markdown. `sections_json` is a derived index, not the canonical content.
+- `context_topic_snapshots.sections_json` is the canonical ordered section
+  list. The legacy importer parses `content` once into sections.
 - `context_topic_snapshots` gains `status` using the shared `Status` set.
-- `sections_json` objects add `level` alongside `id`, `heading`, `body_md`, and
-  `position`.
-- `plan_snapshots` adds `mode`, `owner`, `retired_step_ids_json`,
-  `blocking_reason`, `cancellation_reason`, and `verification`.
+- `sections_json` objects add `level` alongside `id`, `heading`, and `body_md`.
+- `plan_snapshots` adds `mode`, `owner`, `blocking_reason`,
+  `cancellation_reason`, and `verification`.
 - All snapshot record types use `created_at`, `updated_at`, `started_at`, and
   `completed_at`. `cancelled_at` and `deleted_at` are removed; terminal events
   set `completed_at`.
-- `steps_json` objects carry `id`, `title`, `status`, `position`,
-  `verification`, `created_at`, `updated_at`, `started_at`, and `completed_at`.
+- `steps_json` objects carry `id`, `title`, `status`, `verification`,
+  `created_at`, `updated_at`, `started_at`, and `completed_at`.
 - Add `legacy_imports` to map source events and detect import conflicts.
 - Add `vector_meta`, `embedding_chunks`, and `vec_chunks` for the sqlite-vec
   index.
@@ -95,7 +94,7 @@ snapshots that have no legacy event.
 | 2 | Repository identity, canonical keys, adoption, actor identity | Git and Jujutsu fixture tests |
 | 3 | Snapshot engine, current views, revisions, tombstones, requests | Snapshot, stale-revision, and idempotency tests |
 | 4 | Todo domain and CLI | Todo lifecycle and transition tests |
-| 5 | Context domain, `content_md`, section parser | Exact content and section-read tests |
+| 5 | Context domain with structured sections | Section and round-trip tests |
 | 6 | Plan domain and step model | Plan and step lifecycle tests |
 | 7 | Link snapshots, reverse queries, dangling-link validation | Link history and direction tests |
 | 8 | Bootstrap and `--changed-since` | Bounded payload and cursor tests |
@@ -167,10 +166,11 @@ snapshots that have no legacy event.
 ### Phase 5: Context domain
 
 - Implement read, list, put, remove, restore, history, and migrate.
-- Store `content_md` exactly and derive `sections_json`.
+- Store the ordered section list directly; the runtime type never parses a
+  Markdown field to recover structure.
 - Map legacy `current` to `active` and legacy `removed` to `removed`.
-- Implement the Markdown section parser: ATX headings only, fenced code blocks
-  ignored, unique slug IDs, stable positions, `level` preserved.
+- The legacy importer parses Markdown once; the context domain only validates
+  section IDs, levels, and sizes.
 - Derive the topic title from the first H1 or the topic ID. Derive the summary
   from the first non-heading paragraph, capped at 500 characters.
 - Test exact content round trips, code fences containing `#`, duplicate
@@ -179,12 +179,12 @@ snapshots that have no legacy event.
 ### Phase 6: Plan domain
 
 - Implement plan and step lifecycle commands.
-- Preserve `mode`, `owner`, `retired_step_ids_json`, blocking and cancellation
-  reasons, and verification. Map legacy `cancelled_at` to `completed_at`.
+- Preserve `mode`, `owner`, blocking and cancellation reasons, and verification.
+  Map legacy `cancelled_at` to `completed_at`.
 - Map legacy step status `pending` to `draft`, `in_progress` to `active`,
   `completed` to `completed`, and `skipped` to `removed`.
-- Enforce the shared status transition matrix, unique step IDs and positions,
-  and completion rules.
+- Enforce the shared status transition matrix, unique step IDs, and completion
+  rules.
 
 ### Phase 7: Links
 
@@ -336,8 +336,7 @@ current archive has no such record.
 | Legacy field | New field | Notes |
 | --- | --- | --- |
 | `id` | `topic_id` | Immutable |
-| `content` | `content_md` | Exact Markdown |
-| `content` | `sections_json` | Derived by the section parser |
+| `content` | `sections_json` | Parsed once at import into the canonical section list |
 | `status` | `status` | `current` to `active`; `removed` to `removed` and sets `completed_at` |
 | `tags` | `tags_json` | Preserve the normalized list |
 | `links` | Link snapshots | Extracted in a second pass |
@@ -345,7 +344,7 @@ current archive has no such record.
 | `updated_at` | `updated_at` | Exact |
 | `removed_at` | `completed_at` | When non-null, set status `removed` and use as the terminal time |
 
-Title and summary are derived, not copied:
+Title and summary are derived once at import, not copied:
 
 - Title is the first H1 heading, or the topic ID when no H1 exists.
 - Summary is the first non-heading paragraph, whitespace-collapsed and capped at
@@ -364,7 +363,6 @@ Title and summary are derived, not copied:
 | `tags` | `tags_json` | Preserve the normalized list |
 | `links` | Link snapshots | Extracted in a second pass |
 | `steps` | `steps_json` | Mapped per step |
-| `retired_step_ids` | `retired_step_ids_json` | Exact sorted list |
 | `blocking_reason` | `blocking_reason` | Exact |
 | `cancellation_reason` | `cancellation_reason` | Exact |
 | `verification` | `verification` | Exact |
@@ -374,6 +372,9 @@ Title and summary are derived, not copied:
 | `completed_at` | `completed_at` | Exact |
 | `cancelled_at` | `completed_at` | When non-null and status is `cancelled`, use as the terminal time |
 | `removed_at` | `completed_at` | When non-null, set status `removed` and overwrite `completed_at` with this value |
+
+Legacy `retired_step_ids` is dropped. Step IDs are scoped to the current step
+list, and prior IDs remain in plan history.
 
 Step mapping:
 
@@ -387,9 +388,11 @@ Step mapping:
 | `updated_at` | `updated_at` | Exact |
 | `started_at` | `started_at` | Exact |
 | `completed_at` | `completed_at` | Exact |
-| array index | `position` | One-based |
 
-### Context section parser
+### Legacy context parser
+
+The importer parses legacy `content` once into structured sections. The runtime
+type stores the section list directly and never parses Markdown for structure.
 
 - Split on ATX headings (`#{1,6}` followed by whitespace).
 - Ignore heading-like lines inside fenced code blocks.
@@ -401,7 +404,7 @@ Step mapping:
   on.
 - Preserve heading level, body whitespace, and code blocks.
 - If there are no headings, create one section `content` with the derived title
-  and the full `content_md` as its body.
+  and the full `content` as its body.
 
 ### Link reconstruction
 
@@ -491,10 +494,11 @@ be idempotent. A failure leaves snapshots intact and reports pending chunks.
 - Request-ID tests for retry replay and conflicting reuse.
 - Repository identity tests for Git, Jujutsu, SSH, HTTPS, `.git`, default ports,
   worktrees, path fallback, and adoption.
-- Context tests for status mapping, headings, code fences, duplicate headings,
-  no headings, and exact `content_md` round trips.
-- Plan tests for `mode`, retired steps, step status mapping, and completion
-  rules.
+- Context tests for status mapping, structured section round trips, duplicate
+  headings, and stable section IDs.
+- Legacy import tests for the one-time Markdown parser: headings, code fences,
+  no headings, and duplicate slugs.
+- Plan tests for `mode`, step status mapping, and completion rules.
 - Link tests for add, remove, re-add, duplicate creation, direction rules, and
   dangling targets.
 - Bootstrap tests for owner filtering, blocked scheduled tasks, counts, and
@@ -570,8 +574,8 @@ commands and loses any writes made only to the new store after cutover.
 
 ## Risks and Mitigations
 
-- Content loss in context conversion: store `content_md` exactly and derive
-  sections from it.
+- Content loss in context conversion: parse legacy `content` once into
+  structured sections and preserve each section body exactly.
 - Plan field loss: preserve every legacy plan and step field listed above.
 - Link loss: reconstruct link history from record snapshots in a second pass.
 - Path-key split: replicate legacy key derivation. Adoption fails only on live

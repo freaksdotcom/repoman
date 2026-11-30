@@ -32,7 +32,6 @@ pub struct PlanStep {
     pub id: StepId,
     pub title: String,
     pub status: Status,
-    pub position: u32,
     pub verification: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -60,7 +59,6 @@ pub struct Plan {
     /// legacy imports preserve values such as `root` that are not `user@host`.
     pub owner: Option<String>,
     pub steps: Vec<PlanStep>,
-    pub retired_step_ids: Vec<StepId>,
     pub tags: Vec<String>,
     pub blocking_reason: Option<String>,
     pub cancellation_reason: Option<String>,

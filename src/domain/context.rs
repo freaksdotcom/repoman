@@ -8,17 +8,17 @@ use crate::domain::{Revision, SectionId, Status, TopicId};
 
 /// Heading level for a context section.
 ///
-/// Level 0 is the synthetic intro section before the first ATX heading. Levels
-/// 1 through 6 correspond to ATX headings. Values above 6 are rejected.
+/// Level 0 is an intro section before any heading. Levels 1 through 6
+/// correspond to heading depths. Values above 6 are rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub struct HeadingLevel(u8);
 
 impl HeadingLevel {
-    /// The synthetic intro section before the first heading.
+    /// An intro section before any heading.
     pub const INTRO: Self = Self(0);
 
-    /// Returns a heading level, or `None` when it exceeds ATX level 6.
+    /// Returns a heading level, or `None` when it exceeds level 6.
     pub const fn new(level: u8) -> Option<Self> {
         if level <= 6 { Some(Self(level)) } else { None }
     }
@@ -49,22 +49,21 @@ impl From<HeadingLevel> for u8 {
     }
 }
 
-/// Error returned when a heading level exceeds the ATX range.
+/// Error returned when a heading level exceeds the supported range.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("heading level {0} exceeds ATX level 6")]
+#[error("heading level {0} exceeds level 6")]
 pub struct HeadingLevelError(pub u8);
 
-/// One derived section of a context topic.
+/// One section of a context topic.
 ///
-/// `content_md` on the owning [`ContextTopic`] is canonical. A section is a
-/// parsed index over that Markdown and carries no independent history.
+/// The section list is the canonical document structure. `body_md` is rich
+/// text and is not parsed to recover headings or ordering.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextSection {
     pub id: SectionId,
     pub heading: String,
     pub level: HeadingLevel,
     pub body_md: String,
-    pub position: u32,
 }
 
 /// One full revision of a context topic.
@@ -75,7 +74,8 @@ pub struct ContextTopic {
     pub status: Status,
     pub title: String,
     pub summary: String,
-    pub content_md: String,
+    /// Canonical ordered sections. The structure is stored directly and is
+    /// never rebuilt by parsing a Markdown field.
     pub sections: Vec<ContextSection>,
     pub tags: Vec<String>,
     pub created_at: DateTime<Utc>,
@@ -119,7 +119,6 @@ mod tests {
             status: Status::Removed,
             title: "title".to_owned(),
             summary: String::new(),
-            content_md: String::new(),
             sections: Vec::new(),
             tags: Vec::new(),
             created_at: at,
