@@ -60,8 +60,8 @@ before the importer is implemented.
 - All snapshot record types use `created_at`, `updated_at`, `started_at`, and
   `completed_at`. `cancelled_at` and `deleted_at` are removed; terminal events
   set `completed_at`.
-- `steps_json` objects carry `id`, `title`, `status`, `verification`,
-  `created_at`, `updated_at`, `started_at`, and `completed_at`.
+- `steps_json` objects carry `id`, `title`, `description`, `status`,
+  `verification`, `created_at`, `updated_at`, `started_at`, and `completed_at`.
 - Add `legacy_imports` to map source events and detect import conflicts.
 - Add `vector_meta`, `embedding_chunks`, and `vec_chunks` for the sqlite-vec
   index.
@@ -185,6 +185,7 @@ snapshots that have no legacy event.
 - Implement plan and step lifecycle commands.
 - Preserve `mode`, `owner`, blocking and cancellation reasons, and verification.
   Map legacy `cancelled_at` to `completed_at`.
+- Preserve step descriptions and derive step titles from them.
 - Map legacy step status `pending` to `draft`, `in_progress` to `active`,
   `completed` to `completed`, and `skipped` to `removed`.
 - Enforce the shared status transition matrix, unique step IDs, and completion
@@ -387,7 +388,8 @@ Step mapping:
 | Legacy field | New field | Notes |
 | --- | --- | --- |
 | `id` | `id` | Immutable within the plan |
-| `description` | `title` | Exact text |
+| `description` | `description` | Exact text |
+| derived | `title` | First line or sentence, capped at 200 characters; fall back to the step ID |
 | `status` | `status` | `pending` to `draft`, `in_progress` to `active`, `completed` to `completed`, `skipped` to `removed` |
 | `verification` | `verification` | Exact |
 | `created_at` | `created_at` | Exact |
@@ -504,7 +506,8 @@ be idempotent. A failure leaves snapshots intact and reports pending chunks.
   headings, and stable section IDs.
 - Legacy import tests for the one-time Markdown parser: headings, code fences,
   no headings, and duplicate slugs.
-- Plan tests for `mode`, step status mapping, and completion rules.
+- Plan tests for `mode`, step title derivation, step status mapping, and
+  completion rules.
 - Link tests for add, remove, re-add, duplicate creation, direction rules, and
   dangling targets.
 - Bootstrap tests for owner filtering, blocked scheduled tasks, counts, and

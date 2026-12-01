@@ -60,22 +60,30 @@ pub struct HeadingLevelError(pub u8);
 /// text and is not parsed to recover headings or ordering.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextSection {
+    /// Stable identifier within the owning topic.
     pub id: SectionId,
+    /// Section heading text.
     pub heading: String,
+    /// Heading depth. Level 0 marks an intro section.
     pub level: HeadingLevel,
+    /// Rich text for the section.
     pub body_md: String,
 }
 
 /// One full revision of a context topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextTopic {
+    /// Shared identity, title, status, and timestamps.
     #[serde(flatten)]
     pub meta: RecordMeta<TopicId>,
+    /// Per-record snapshot revision.
     pub revision: Revision,
+    /// Short summary of the topic.
     pub summary: String,
     /// Canonical ordered sections. The structure is stored directly and is
     /// never rebuilt by parsing a Markdown field.
     pub sections: Vec<ContextSection>,
+    /// Labels used for filtering and grouping.
     pub tags: Vec<String>,
 }
 

@@ -12,8 +12,11 @@ use crate::domain::{Revision, Status};
 /// sit beside the record-specific fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordMeta<Id> {
+    /// Record identifier, stored in the domain-specific key column.
     pub id: Id,
+    /// Human-readable record title.
     pub title: String,
+    /// Current lifecycle status.
     pub status: Status,
     /// Set when the record is created and never changed.
     pub created_at: DateTime<Utc>,

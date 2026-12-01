@@ -7,17 +7,25 @@ use crate::domain::{RecordMeta, RecordRevision, RecordTags, Revision, TodoId};
 /// One full revision of a todo record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Todo {
+    /// Shared identity, title, status, and timestamps.
     #[serde(flatten)]
     pub meta: RecordMeta<TodoId>,
+    /// Per-record snapshot revision.
     pub revision: Revision,
+    /// Free-form details for the todo.
     pub description: String,
     /// Stored owner text. New writes normalize through actor identity, but
     /// legacy imports preserve values such as `root` that are not `user@host`.
     pub owner: Option<String>,
+    /// Relative ordering hint within a list.
     pub sort_order: i64,
+    /// Evidence recorded when the todo is completed.
     pub verification: Option<String>,
+    /// Reason the todo is blocked.
     pub blocking_reason: Option<String>,
+    /// Scheduled time for a blocked or deferred review.
     pub review_after: Option<DateTime<Utc>>,
+    /// Labels used for filtering and grouping.
     pub tags: Vec<String>,
 }
 

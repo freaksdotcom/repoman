@@ -117,7 +117,8 @@ language-neutral if this decision is revisited.
 - Todo descriptions are limited to 16 KiB.
 - A context topic is limited to 100 sections and 1 MiB of total section body
   text, with each section body limited to 256 KiB.
-- A plan objective is limited to 4 KiB, with at most 100 steps.
+- A plan objective is limited to 4 KiB, with at most 100 steps. A step
+  description is limited to 16 KiB.
 - A record may carry at most 32 tags.
 - A record may carry at most 256 links.
 - A single embedding chunk is limited to 4 KiB of UTF-8 text. Longer sections
@@ -338,7 +339,7 @@ Nested collections are stored as JSON in the owning snapshot:
 - `context_topic_snapshots.sections_json` is an array of objects with `id`,
   `heading`, `level`, and `body_md`.
 - `plan_snapshots.steps_json` is an array of objects with `id`, `title`,
-  `status`, `verification`, `created_at`, `updated_at`,
+  `description`, `status`, `verification`, `created_at`, `updated_at`,
   `started_at`, and `completed_at`.
 - `plan_snapshots.tags_json` is an array of tag strings.
 
@@ -561,6 +562,8 @@ identity rows without a lifecycle status and keep their own shape.
 - Steps are validated through the distinct `PlanStep` type and the shared
   `Status` enum before serialization. Unknown fields are rejected.
 - Step IDs are stable within a plan. Step order is the order of the step list.
+- Each step carries a short title and a description with the detailed
+  instructions.
 - Reordering rewrites the plan snapshot in one transaction.
 - An active plan requires `started_at`; completed, cancelled, and removed plans
   require `completed_at`.
