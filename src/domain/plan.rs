@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::domain::impl_record_access;
 use crate::domain::{PlanId, RecordMeta, Revision, Status, StepId};
 
 /// How a plan's steps are managed.
@@ -39,6 +40,8 @@ impl PlanStep {
     }
 }
 
+impl_record_access!(PlanStep, StepId);
+
 /// One full revision of a plan record, including its complete ordered step list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
@@ -73,3 +76,5 @@ impl Plan {
             .all(|step| step.meta.status == Status::Completed)
     }
 }
+
+impl_record_access!(Plan, PlanId);

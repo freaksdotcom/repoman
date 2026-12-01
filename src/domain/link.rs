@@ -1,10 +1,13 @@
+use std::borrow::Cow;
 use std::fmt;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::domain::{PlanId, RepositoryKey, Revision, Status, TodoId, TopicId};
+use crate::domain::{
+    PlanId, RecordInfo, RecordTimestamps, RepositoryKey, Revision, Status, TodoId, TopicId,
+};
 
 /// Domain of one endpoint of a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -170,6 +173,47 @@ impl Link {
     }
 }
 
+impl RecordInfo for Link {
+    type Id = LinkId;
+
+    fn id(&self) -> &Self::Id {
+        &self.link_id
+    }
+
+    fn title(&self) -> Cow<'_, str> {
+        Cow::Owned(format!(
+            "{}:{} {} {}:{}",
+            self.source.domain.as_str(),
+            self.source.id,
+            self.link_type.as_str(),
+            self.target.domain.as_str(),
+            self.target.id
+        ))
+    }
+
+    fn status(&self) -> Status {
+        self.status
+    }
+}
+
+impl RecordTimestamps for Link {
+    fn created_at(&self) -> DateTime<Utc> {
+        self.created_at
+    }
+
+    fn updated_at(&self) -> DateTime<Utc> {
+        self.updated_at
+    }
+
+    fn started_at(&self) -> Option<DateTime<Utc>> {
+        self.started_at
+    }
+
+    fn completed_at(&self) -> Option<DateTime<Utc>> {
+        self.completed_at
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +254,31 @@ mod tests {
         assert!(LinkType::References.allows(LinkDomain::Context, LinkDomain::Plan));
         assert!(LinkType::Supersedes.allows(LinkDomain::Plan, LinkDomain::Plan));
         assert!(!LinkType::Supersedes.allows(LinkDomain::Plan, LinkDomain::Todo));
+    }
+
+    #[test]
+    fn link_derives_title_and_exposes_shared_fields() {
+        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
+        let (key, source, target) = endpoints();
+        let link_id = LinkId::derive(&key, &source, &target, LinkType::Tracks);
+        let link = Link {
+            link_id: link_id.clone(),
+            revision: Revision::FIRST,
+            status: Status::Active,
+            source,
+            target,
+            link_type: LinkType::Tracks,
+            created_at: at,
+            updated_at: at,
+            started_at: Some(at),
+            completed_at: None,
+        };
+        assert_eq!(link.id(), &link_id);
+        assert_eq!(link.title().as_ref(), "plan:p1 tracks todo:t1");
+        assert_eq!(link.status(), Status::Active);
+        assert_eq!(link.created_at(), at);
+        assert_eq!(link.updated_at(), at);
+        assert_eq!(link.started_at(), Some(at));
+        assert_eq!(link.completed_at(), None);
     }
 }

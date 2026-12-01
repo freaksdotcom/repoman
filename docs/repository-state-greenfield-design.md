@@ -506,8 +506,12 @@ Todos, context topics, plans, and plan steps share one metadata value:
 - `status`
 - `created_at`, `updated_at`, `started_at`, and `completed_at`
 
-Links are associations without a title, and repositories are identity rows
-without a lifecycle status. Both keep their own shapes.
+`RecordInfo` exposes `id`, `title`, and `status`; `RecordTimestamps` exposes the
+four timestamp fields. `title()` returns `Cow<'_, str>`: stored titles borrow,
+and derived titles own their value.
+
+Links derive their title from the link type and endpoints. Repositories are
+identity rows without a lifecycle status and keep their own shape.
 
 ## Domain Rules
 

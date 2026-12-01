@@ -21,7 +21,8 @@ pub use context::{ContextSection, ContextTopic, HeadingLevel, HeadingLevelError}
 pub use error::{StateError, StateErrorCode};
 pub use id::{PlanId, RepositoryId, RepositoryKey, Revision, SectionId, StepId, TodoId, TopicId};
 pub use link::{Link, LinkDomain, LinkId, LinkType, RecordRef};
-pub use meta::RecordMeta;
+pub(crate) use meta::impl_record_access;
+pub use meta::{RecordInfo, RecordMeta, RecordTimestamps};
 pub use plan::{Plan, PlanMode, PlanStep};
 pub use repository::Repository;
 pub use status::Status;

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -37,5 +39,135 @@ impl<Id> RecordMeta<Id> {
         self.status = Status::Removed;
         self.completed_at = Some(at);
         self.updated_at = at;
+    }
+}
+
+/// Identity and lifecycle fields shared by item records.
+pub trait RecordInfo {
+    /// Identifier type for this record.
+    type Id;
+
+    /// Returns the record identifier.
+    fn id(&self) -> &Self::Id;
+
+    /// Returns the record title.
+    fn title(&self) -> Cow<'_, str>;
+
+    /// Returns the current status.
+    fn status(&self) -> Status;
+}
+
+impl<Id> RecordInfo for RecordMeta<Id> {
+    type Id = Id;
+
+    fn id(&self) -> &Self::Id {
+        &self.id
+    }
+
+    fn title(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.title)
+    }
+
+    fn status(&self) -> Status {
+        self.status
+    }
+}
+
+/// Timestamp accessors for item records.
+pub trait RecordTimestamps {
+    /// When the record was created.
+    fn created_at(&self) -> DateTime<Utc>;
+
+    /// When the record was last edited.
+    fn updated_at(&self) -> DateTime<Utc>;
+
+    /// When work first started, if it ever did.
+    fn started_at(&self) -> Option<DateTime<Utc>>;
+
+    /// When the record reached a terminal status, if it has.
+    fn completed_at(&self) -> Option<DateTime<Utc>>;
+}
+
+impl<Id> RecordTimestamps for RecordMeta<Id> {
+    fn created_at(&self) -> DateTime<Utc> {
+        self.created_at
+    }
+
+    fn updated_at(&self) -> DateTime<Utc> {
+        self.updated_at
+    }
+
+    fn started_at(&self) -> Option<DateTime<Utc>> {
+        self.started_at
+    }
+
+    fn completed_at(&self) -> Option<DateTime<Utc>> {
+        self.completed_at
+    }
+}
+
+macro_rules! impl_record_access {
+    ($ty:ty, $id:ty) => {
+        impl $crate::domain::RecordInfo for $ty {
+            type Id = $id;
+
+            fn id(&self) -> &Self::Id {
+                &self.meta.id
+            }
+
+            fn title(&self) -> ::std::borrow::Cow<'_, str> {
+                ::std::borrow::Cow::Borrowed(&self.meta.title)
+            }
+
+            fn status(&self) -> $crate::domain::Status {
+                self.meta.status
+            }
+        }
+
+        impl $crate::domain::RecordTimestamps for $ty {
+            fn created_at(&self) -> ::chrono::DateTime<::chrono::Utc> {
+                self.meta.created_at
+            }
+
+            fn updated_at(&self) -> ::chrono::DateTime<::chrono::Utc> {
+                self.meta.updated_at
+            }
+
+            fn started_at(&self) -> Option<::chrono::DateTime<::chrono::Utc>> {
+                self.meta.started_at
+            }
+
+            fn completed_at(&self) -> Option<::chrono::DateTime<::chrono::Utc>> {
+                self.meta.completed_at
+            }
+        }
+    };
+}
+
+pub(crate) use impl_record_access;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_exposes_identity_and_timestamps_through_traits() {
+        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
+        let meta = RecordMeta {
+            id: "id",
+            title: "title".to_owned(),
+            status: Status::Open,
+            created_at: at,
+            updated_at: at,
+            started_at: None,
+            completed_at: None,
+        };
+        assert_eq!(*meta.id(), "id");
+        assert_eq!(meta.title().as_ref(), "title");
+        assert_eq!(meta.status(), Status::Open);
+        assert_eq!(meta.created_at(), at);
+        assert_eq!(meta.updated_at(), at);
+        assert_eq!(meta.started_at(), None);
+        assert_eq!(meta.completed_at(), None);
     }
 }

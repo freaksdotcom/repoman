@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::domain::impl_record_access;
 use crate::domain::{RecordMeta, Revision, Status, TodoId};
 
 /// One full revision of a todo record.
@@ -41,10 +42,12 @@ impl Todo {
     }
 }
 
+impl_record_access!(Todo, TodoId);
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Revision, TodoId};
+    use crate::domain::{RecordInfo, RecordTimestamps, Revision, TodoId};
     use chrono::{DateTime, Utc};
 
     fn open_todo() -> Todo {
@@ -89,5 +92,22 @@ mod tests {
         assert_eq!(value["title"], "title");
         assert_eq!(value["status"], "open");
         assert!(value.get("meta").is_none());
+    }
+
+    #[test]
+    fn timestamps_are_accessible_through_the_trait() {
+        let todo = open_todo();
+        assert_eq!(todo.created_at(), todo.meta.created_at);
+        assert_eq!(todo.updated_at(), todo.meta.updated_at);
+        assert_eq!(todo.started_at(), todo.meta.started_at);
+        assert_eq!(todo.completed_at(), todo.meta.completed_at);
+    }
+
+    #[test]
+    fn identity_fields_are_accessible_through_the_trait() {
+        let todo = open_todo();
+        assert_eq!(todo.id(), &TodoId::new("t1"));
+        assert_eq!(todo.title().as_ref(), "title");
+        assert_eq!(todo.status(), Status::Open);
     }
 }

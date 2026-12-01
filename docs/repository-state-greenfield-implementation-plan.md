@@ -145,8 +145,8 @@ snapshots that have no legacy event.
 - Implement one append function that reads the current revision, checks
   `--expected-revision`, validates size limits and transitions, inserts the next
   snapshot, inserts a `changes` row, and records the request result.
-- Model shared record fields with `RecordMeta<Id>`: id, title, status, and the
-  four timestamps.
+- Model shared record fields with `RecordMeta<Id>`, and expose `id`, `title`,
+  and `status` through `RecordInfo` and timestamps through `RecordTimestamps`.
 - Implement current views for todos, context topics, plans, and links.
 - Implement tombstones, restore, `history show`, and `history prune`.
 - Implement request lookup before revision validation. A matching request hash
@@ -192,6 +192,8 @@ snapshots that have no legacy event.
 
 - Implement deterministic link IDs, live snapshots, tombstones, list, and reverse
   queries.
+- Implement `RecordInfo` and `RecordTimestamps` for links, deriving the title
+  from the link type and endpoints.
 - Validate direction rules: `tracks`, `informed_by`, `references`, and
   `supersedes`.
 - Report dangling targets as `state-dangling-link` during validation.

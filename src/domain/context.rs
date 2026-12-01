@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::domain::impl_record_access;
 use crate::domain::{RecordMeta, Revision, SectionId, TopicId};
 
 /// Heading level for a context section.
@@ -84,6 +85,8 @@ impl ContextTopic {
         self.meta.is_live()
     }
 }
+
+impl_record_access!(ContextTopic, TopicId);
 
 #[cfg(test)]
 mod tests {
