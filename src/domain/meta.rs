@@ -112,13 +112,6 @@ pub trait RecordLifecycle: RecordInfo {
         !self.is_live()
     }
 
-    /// Returns true when the record is a tombstone.
-    ///
-    /// Alias for [`RecordLifecycle::is_removed`].
-    fn is_deleted(&self) -> bool {
-        self.is_removed()
-    }
-
     /// Returns true when the record has reached `completed`.
     fn is_completed(&self) -> bool {
         self.status() == Status::Completed

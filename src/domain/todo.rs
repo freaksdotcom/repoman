@@ -80,7 +80,7 @@ mod tests {
         let mut todo = open_todo();
         let at = DateTime::<Utc>::from_timestamp(5, 0).expect("valid timestamp");
         todo.meta.mark_removed(at);
-        assert!(todo.is_deleted());
+        assert!(todo.is_removed());
         assert!(!todo.is_live());
         assert_eq!(todo.meta.status, Status::Removed);
         assert_eq!(todo.meta.completed_at, Some(at));
