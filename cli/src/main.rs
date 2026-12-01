@@ -5,6 +5,10 @@ use clap::Parser;
 #[command(name = "repository-state", version, about)]
 struct Cli {}
 
-fn main() {
-    Cli::parse();
+fn main() -> anyhow::Result<()> {
+    run(Cli::parse())
+}
+
+fn run(_cli: Cli) -> anyhow::Result<()> {
+    Ok(())
 }
