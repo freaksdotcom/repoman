@@ -5,7 +5,7 @@ use crate::domain::{RecordMeta, RecordRevision, RecordTags, Revision, SectionId,
 
 /// One section of a context topic.
 ///
-/// The section tree is the canonical document structure. `body_md` is rich
+/// The section tree is the canonical document structure. `description` is rich
 /// text and is not parsed to recover headings or ordering.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextSection {
@@ -14,7 +14,7 @@ pub struct ContextSection {
     /// Section heading text.
     pub heading: String,
     /// Rich text for the section.
-    pub body_md: String,
+    pub description: String,
     /// Nested subsections in document order.
     #[serde(default)]
     pub children: Vec<ContextSection>,
@@ -28,8 +28,8 @@ pub struct ContextTopic {
     pub meta: RecordMeta<TopicId>,
     /// Per-record snapshot revision.
     pub revision: Revision,
-    /// Short summary of the topic.
-    pub summary: String,
+    /// Short description of the topic.
+    pub description: String,
     /// Canonical ordered section tree. The structure is stored directly and is
     /// never rebuilt by parsing a Markdown field.
     pub sections: Vec<ContextSection>,
@@ -62,13 +62,13 @@ mod tests {
         let child = ContextSection {
             id: SectionId::new("child"),
             heading: "Child".to_owned(),
-            body_md: String::new(),
+            description: String::new(),
             children: Vec::new(),
         };
         let parent = ContextSection {
             id: SectionId::new("parent"),
             heading: "Parent".to_owned(),
-            body_md: "Parent body".to_owned(),
+            description: "Parent body".to_owned(),
             children: vec![child],
         };
         let value = serde_json::to_value(&parent).unwrap();
@@ -89,7 +89,7 @@ mod tests {
                 completed_at: Some(at),
             },
             revision: Revision::FIRST,
-            summary: String::new(),
+            description: String::new(),
             sections: Vec::new(),
             tags: Vec::new(),
         };

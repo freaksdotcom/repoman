@@ -48,7 +48,7 @@ pub struct Plan {
     /// Per-record snapshot revision.
     pub revision: Revision,
     /// Outcome the plan is meant to achieve.
-    pub objective: String,
+    pub description: String,
     /// Whether steps are curated explicitly or adjusted dynamically.
     pub mode: PlanMode,
     /// Stored owner text. New writes normalize through actor identity, but
