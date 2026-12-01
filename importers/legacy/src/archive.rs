@@ -720,7 +720,9 @@ fn event_order(event: &LegacyEvent) -> (String, String, i64, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use repo_state_tools::domain::{ChangeAction, LinkIndex, LinkLookup, RecordTags, StepId};
+    use repo_state_tools::domain::{
+        ChangeAction, LinkIndex, LinkLookup, RecordFilter, RecordStore, RecordTags, StepId, TodoId,
+    };
 
     fn setup() -> Connection {
         let connection = Connection::open_in_memory().unwrap();
@@ -941,6 +943,9 @@ mod tests {
         let context_ref = RecordRef::new(LinkDomain::Context, "c1");
         assert_eq!(index.links_from(&plan_ref).len(), 1);
         assert_eq!(index.links_to(&context_ref).len(), 1);
+        let repo = RepositoryKey::new("repo1");
+        assert_eq!(archive.links_from(&repo, &plan_ref).unwrap().len(), 1);
+        assert_eq!(archive.links_to(&repo, &context_ref).unwrap().len(), 1);
         assert_eq!(archive.changes.len(), 2);
         assert_eq!(archive.changes[0].action, ChangeAction::Create);
         assert_eq!(archive.changes[0].domain, "context");
@@ -1019,6 +1024,47 @@ mod tests {
         assert_eq!(removed.record.created_at, at_0);
         assert_eq!(removed.record.updated_at, at_1);
         assert_eq!(removed.record.completed_at, Some(at_1));
+    }
+
+    #[test]
+    fn record_store_reads_lists_searches_and_rejects_writes() {
+        let connection = setup();
+        let body = serde_json::json!({
+            "id": "t1",
+            "title": "Title",
+            "description": "Details",
+            "status": "open",
+            "created_at": "2026-08-14T00:00:00Z",
+            "updated_at": "2026-08-14T00:00:00Z"
+        });
+        insert_event(
+            &connection,
+            "e1",
+            "todo.state",
+            "repo1",
+            "t1",
+            "2026-08-14T00:00:00Z",
+            "add",
+            &body,
+        );
+
+        let mut archive = read_connection(&connection, "test".to_owned(), all_options()).unwrap();
+        let repo = RepositoryKey::new("repo1");
+        let id = TodoId::new("t1");
+
+        let todo = archive.todo(&repo, &id).unwrap().expect("todo exists");
+        assert_eq!(todo.meta.title, "Title");
+
+        let todos = archive.todos(&repo, &RecordFilter::default()).unwrap();
+        assert_eq!(todos.len(), 1);
+
+        let hits = archive.search(&repo, "title", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].domain, LinkDomain::Todo);
+        assert_eq!(hits[0].record_id, "t1");
+
+        let error = archive.save_todo(&repo, todo, None).unwrap_err();
+        assert!(matches!(error, ImportError::ReadOnly));
     }
 
     #[test]

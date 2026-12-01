@@ -533,6 +533,18 @@ links do not carry tags and do not implement it.
 Links derive their title from the link type and endpoints. Repositories are
 identity rows without a lifecycle status and keep their own shape.
 
+## Store Interface
+
+The domain defines a `RecordStore` trait for reading, listing, searching,
+linking, and saving records. Reads return current snapshots. List filters can
+include tombstones, filter by status, tags, and owner, and cap the result count.
+Link queries return current live links. Search returns text matches with a
+snippet.
+
+The legacy importer implements the read, list, search, and link methods for its
+in-memory eventlog archive. Its save methods return a read-only error because
+the importer never persists.
+
 ## Domain Rules
 
 ### Todos

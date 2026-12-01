@@ -2,6 +2,7 @@ mod archive;
 mod error;
 mod mapping;
 mod markdown;
+mod store;
 
 use std::io::{self, Write};
 use std::path::PathBuf;

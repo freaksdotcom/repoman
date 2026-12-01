@@ -254,6 +254,8 @@ snapshots that have no legacy event.
   fails with `state-import-conflict` unless `--on-conflict=skip` is set.
 - Copy or back up each source database before reading so the source is never
   modified. The importer writes state only; it does not embed during import.
+- Implement `RecordStore` for the in-memory archive. Save methods return a
+  read-only error.
 - Implement the mapping and reconstruction rules in the next section.
 - Add a `~/src/repo_state_tools/tools/verify_legacy_import.py` support script
   that compares the latest legacy event for every record with the highest new

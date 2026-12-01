@@ -15,6 +15,7 @@ mod meta;
 mod plan;
 mod repository;
 mod status;
+mod store;
 mod todo;
 
 pub use actor::{Actor, ActorError};
@@ -30,4 +31,5 @@ pub use meta::{
 pub use plan::{Plan, PlanMode, PlanStep};
 pub use repository::Repository;
 pub use status::Status;
+pub use store::{RecordFilter, RecordStore, SearchHit};
 pub use todo::Todo;

@@ -11,6 +11,8 @@ pub enum ImportError {
     Io(#[from] std::io::Error),
     #[error("invalid legacy event {event_id}: {message}")]
     Invalid { event_id: String, message: String },
+    #[error("legacy eventlog store is read-only")]
+    ReadOnly,
 }
 
 impl ImportError {
