@@ -5,9 +5,15 @@ Reads a MemPalace legacy `logstream.sqlite3` and builds repository-state domain 
 ```sh
 cargo run -p legacy-importer -- --source ~/.mempalace/palace.pre-rebuild-20261105-144627
 cargo run -p legacy-importer -- --source PATH --json
+cargo run -p legacy-importer -- --source PATH --todo
+cargo run -p legacy-importer -- --source PATH --context --plan
 ```
 
 `PATH` may be a palace directory containing `logstream.sqlite3` or a direct database file.
+
+`--todo`, `--context`, `--plan`, and `--link` select one or more record types.
+With none set, every type is included. Changes are filtered to the selected
+record domains.
 
 The importer copies the database and any `-wal` and `-shm` sidecars to a temporary directory, reads the copy, and deletes it. This avoids mutating the source and handles WAL databases on read-only filesystems.
 

@@ -40,6 +40,7 @@ pub struct ImportedRecord<T> {
 #[derive(Debug, Serialize)]
 pub struct ImportedArchive {
     pub source: String,
+    pub filter: Vec<String>,
     pub event_count: usize,
     pub todo_events: usize,
     pub plan_events: usize,
@@ -51,6 +52,50 @@ pub struct ImportedArchive {
     pub plans: Vec<ImportedRecord<Plan>>,
     pub contexts: Vec<ImportedRecord<ContextTopic>>,
     pub links: Vec<ImportedRecord<Link>>,
+}
+
+/// Record types to include in the imported output.
+#[derive(Debug, Clone, Copy)]
+pub struct Selection {
+    pub todo: bool,
+    pub context: bool,
+    pub plan: bool,
+    pub link: bool,
+}
+
+impl Selection {
+    /// Includes every record type.
+    pub const fn all() -> Self {
+        Self {
+            todo: true,
+            context: true,
+            plan: true,
+            link: true,
+        }
+    }
+
+    /// Returns true when every record type is selected.
+    pub const fn is_all(self) -> bool {
+        self.todo && self.context && self.plan && self.link
+    }
+
+    /// Returns the selected labels in display order.
+    pub fn labels(self) -> Vec<String> {
+        let mut labels = Vec::new();
+        if self.todo {
+            labels.push("todo".to_owned());
+        }
+        if self.context {
+            labels.push("context".to_owned());
+        }
+        if self.plan {
+            labels.push("plan".to_owned());
+        }
+        if self.link {
+            labels.push("link".to_owned());
+        }
+        labels
+    }
 }
 
 /// One row of the in-memory change feed.
@@ -157,7 +202,7 @@ struct BodyId {
 }
 
 /// Reads a palace directory or direct database path into memory.
-pub fn read_path(path: &Path) -> Result<ImportedArchive, ImportError> {
+pub fn read_path(path: &Path, selection: Selection) -> Result<ImportedArchive, ImportError> {
     let db_path = if path.is_dir() {
         path.join("logstream.sqlite3")
     } else {
@@ -165,7 +210,7 @@ pub fn read_path(path: &Path) -> Result<ImportedArchive, ImportError> {
     };
     let (_temp, copy) = copy_to_temp(&db_path)?;
     let connection = Connection::open(&copy)?;
-    read_connection(&connection, db_path.display().to_string())
+    read_connection(&connection, db_path.display().to_string(), selection)
 }
 
 struct TempSource {
@@ -204,9 +249,10 @@ fn copy_to_temp(db_path: &Path) -> Result<(TempSource, PathBuf), ImportError> {
 pub fn read_connection(
     connection: &Connection,
     source: String,
+    selection: Selection,
 ) -> Result<ImportedArchive, ImportError> {
     let events = read_events(connection)?;
-    build_archive(events, source)
+    build_archive(events, source, selection)
 }
 
 fn read_events(connection: &Connection) -> Result<Vec<LegacyEvent>, ImportError> {
@@ -235,7 +281,11 @@ fn read_events(connection: &Connection) -> Result<Vec<LegacyEvent>, ImportError>
     Ok(events)
 }
 
-fn build_archive(events: Vec<LegacyEvent>, source: String) -> Result<ImportedArchive, ImportError> {
+fn build_archive(
+    events: Vec<LegacyEvent>,
+    source: String,
+    selection: Selection,
+) -> Result<ImportedArchive, ImportError> {
     let mut todo_events = 0;
     let mut plan_events = 0;
     let mut context_events = 0;
@@ -290,21 +340,23 @@ fn build_archive(events: Vec<LegacyEvent>, source: String) -> Result<ImportedArc
                 .ok_or_else(|| ImportError::invalid(&event.id, "revision overflow"))?;
             let metadata: EventMetadata = serde_json::from_str(&event.metadata_json)?;
             let occurred_at = mapping::parse_time(&event.created_at, &event.id)?;
-            changes.push(ImportedChange {
-                change_id: 0,
-                repository_key: key.repository_key.clone(),
-                domain: key.domain.as_str().to_owned(),
-                record_id: key.record_id.clone(),
-                record_revision: revision.get(),
-                action: mapping::change_action(metadata.action.as_deref()),
-                actor: event.from_agent.clone(),
-                occurred_at,
-                legacy_event_id: event.id.clone(),
-            });
+            if selected_domain(key.domain, selection) {
+                changes.push(ImportedChange {
+                    change_id: 0,
+                    repository_key: key.repository_key.clone(),
+                    domain: key.domain.as_str().to_owned(),
+                    record_id: key.record_id.clone(),
+                    record_revision: revision.get(),
+                    action: mapping::change_action(metadata.action.as_deref()),
+                    actor: event.from_agent.clone(),
+                    occurred_at,
+                    legacy_event_id: event.id.clone(),
+                });
+            }
             match key.domain {
                 Domain::Todo => {
                     let (todo, links) = mapping::map_todo(event, revision)?;
-                    if index + 1 == total {
+                    if selection.link && index + 1 == total {
                         latest.insert(
                             key.clone(),
                             LatestRecord {
@@ -317,14 +369,16 @@ fn build_archive(events: Vec<LegacyEvent>, source: String) -> Result<ImportedArc
                             },
                         );
                     }
-                    todos.push(ImportedRecord {
-                        repository_key: key.repository_key.clone(),
-                        record: todo,
-                    });
+                    if selection.todo {
+                        todos.push(ImportedRecord {
+                            repository_key: key.repository_key.clone(),
+                            record: todo,
+                        });
+                    }
                 }
                 Domain::Context => {
                     let (context, links) = mapping::map_context(event, revision)?;
-                    if index + 1 == total {
+                    if selection.link && index + 1 == total {
                         latest.insert(
                             key.clone(),
                             LatestRecord {
@@ -337,14 +391,16 @@ fn build_archive(events: Vec<LegacyEvent>, source: String) -> Result<ImportedArc
                             },
                         );
                     }
-                    contexts.push(ImportedRecord {
-                        repository_key: key.repository_key.clone(),
-                        record: context,
-                    });
+                    if selection.context {
+                        contexts.push(ImportedRecord {
+                            repository_key: key.repository_key.clone(),
+                            record: context,
+                        });
+                    }
                 }
                 Domain::Plan => {
                     let (plan, links) = mapping::map_plan(event, revision)?;
-                    if index + 1 == total {
+                    if selection.link && index + 1 == total {
                         latest.insert(
                             key.clone(),
                             LatestRecord {
@@ -357,10 +413,12 @@ fn build_archive(events: Vec<LegacyEvent>, source: String) -> Result<ImportedArc
                             },
                         );
                     }
-                    plans.push(ImportedRecord {
-                        repository_key: key.repository_key.clone(),
-                        record: plan,
-                    });
+                    if selection.plan {
+                        plans.push(ImportedRecord {
+                            repository_key: key.repository_key.clone(),
+                            record: plan,
+                        });
+                    }
                 }
             }
         }
@@ -424,6 +482,7 @@ fn build_archive(events: Vec<LegacyEvent>, source: String) -> Result<ImportedArc
 
     Ok(ImportedArchive {
         source,
+        filter: selection.labels(),
         event_count: todo_events + plan_events + context_events + other_events,
         todo_events,
         plan_events,
@@ -444,6 +503,14 @@ fn event_domain(event_type: &str) -> Option<Domain> {
         "context.state" => Some(Domain::Context),
         "plan.state" => Some(Domain::Plan),
         _ => None,
+    }
+}
+
+fn selected_domain(domain: Domain, selection: Selection) -> bool {
+    match domain {
+        Domain::Todo => selection.todo,
+        Domain::Context => selection.context,
+        Domain::Plan => selection.plan,
     }
 }
 
@@ -571,7 +638,7 @@ mod tests {
             &body,
         );
 
-        let archive = read_connection(&connection, "test".to_owned()).unwrap();
+        let archive = read_connection(&connection, "test".to_owned(), Selection::all()).unwrap();
         assert_eq!(archive.todos.len(), 1);
         let todo = &archive.todos[0].record;
         assert_eq!(todo.meta.id.as_str(), "t1");
@@ -652,7 +719,7 @@ mod tests {
             &plan_body,
         );
 
-        let archive = read_connection(&connection, "test".to_owned()).unwrap();
+        let archive = read_connection(&connection, "test".to_owned(), Selection::all()).unwrap();
         assert_eq!(archive.contexts.len(), 1);
         let context = &archive.contexts[0].record;
         assert_eq!(context.meta.title, "Topic");
@@ -679,5 +746,64 @@ mod tests {
         assert_eq!(archive.changes[0].action, ChangeAction::Create);
         assert_eq!(archive.changes[0].domain, "context");
         assert_eq!(archive.changes[1].domain, "plan");
+    }
+
+    #[test]
+    fn filters_record_types() {
+        let connection = setup();
+        let todo_body = serde_json::json!({
+            "id": "t1",
+            "title": "Title",
+            "status": "open",
+            "created_at": "2026-08-14T00:00:00Z",
+            "updated_at": "2026-08-14T00:00:00Z"
+        });
+        insert_event(
+            &connection,
+            "e1",
+            "todo.state",
+            "repo1",
+            "t1",
+            "2026-08-14T00:00:00Z",
+            "add",
+            &todo_body,
+        );
+        let context_body = serde_json::json!({
+            "id": "c1",
+            "content": "# Topic\n\nBody.",
+            "status": "current",
+            "created_at": "2026-08-14T00:00:00Z",
+            "updated_at": "2026-08-14T00:00:00Z"
+        });
+        insert_event(
+            &connection,
+            "e2",
+            "context.state",
+            "repo1",
+            "c1",
+            "2026-08-14T00:00:00Z",
+            "created",
+            &context_body,
+        );
+
+        let archive = read_connection(
+            &connection,
+            "test".to_owned(),
+            Selection {
+                todo: false,
+                context: true,
+                plan: false,
+                link: false,
+            },
+        )
+        .unwrap();
+
+        assert!(archive.todos.is_empty());
+        assert_eq!(archive.contexts.len(), 1);
+        assert!(archive.plans.is_empty());
+        assert!(archive.links.is_empty());
+        assert_eq!(archive.changes.len(), 1);
+        assert_eq!(archive.changes[0].domain, "context");
+        assert_eq!(archive.filter, vec!["context"]);
     }
 }
