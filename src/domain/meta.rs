@@ -94,6 +94,14 @@ pub trait RecordRevision {
     fn revision(&self) -> Revision;
 }
 
+/// Tag accessor for records that carry tags.
+///
+/// Plan steps and links do not carry tags and do not implement this trait.
+pub trait RecordTags {
+    /// Returns the record's tags.
+    fn tags(&self) -> &[String];
+}
+
 impl<Id> RecordTimestamps for RecordMeta<Id> {
     fn created_at(&self) -> DateTime<Utc> {
         self.created_at

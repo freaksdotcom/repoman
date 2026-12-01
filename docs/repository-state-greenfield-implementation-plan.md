@@ -147,7 +147,7 @@ snapshots that have no legacy event.
   snapshot, inserts a `changes` row, and records the request result.
 - Model shared record fields with `RecordMeta<Id>`, and expose `id`, `title`,
   and `status` through `RecordInfo`, timestamps through `RecordTimestamps`, and
-  snapshot revision through `RecordRevision`.
+  snapshot revision through `RecordRevision`, and tags through `RecordTags`.
 - Implement current views for todos, context topics, plans, and links.
 - Implement tombstones, restore, `history show`, and `history prune`.
 - Implement request lookup before revision validation. A matching request hash

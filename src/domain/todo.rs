@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::impl_record_access;
-use crate::domain::{RecordMeta, RecordRevision, Revision, Status, TodoId};
+use crate::domain::{RecordMeta, RecordRevision, RecordTags, Revision, Status, TodoId};
 
 /// One full revision of a todo record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,10 +50,18 @@ impl RecordRevision for Todo {
     }
 }
 
+impl RecordTags for Todo {
+    fn tags(&self) -> &[String] {
+        &self.tags
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{RecordInfo, RecordRevision, RecordTimestamps, Revision, TodoId};
+    use crate::domain::{
+        RecordInfo, RecordRevision, RecordTags, RecordTimestamps, Revision, TodoId,
+    };
     use chrono::{DateTime, Utc};
 
     fn open_todo() -> Todo {
@@ -75,7 +83,7 @@ mod tests {
             verification: None,
             blocking_reason: None,
             review_after: None,
-            tags: Vec::new(),
+            tags: vec!["backend".to_owned()],
         }
     }
 
@@ -121,5 +129,11 @@ mod tests {
     fn revision_is_accessible_through_the_trait() {
         let todo = open_todo();
         assert_eq!(todo.revision(), Revision::FIRST);
+    }
+
+    #[test]
+    fn tags_are_accessible_through_the_trait() {
+        let todo = open_todo();
+        assert_eq!(todo.tags(), ["backend"]);
     }
 }

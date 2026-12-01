@@ -513,6 +513,9 @@ and derived titles own their value.
 `RecordRevision` exposes the snapshot revision for versioned records. Plan steps
 share their plan's revision and do not implement it.
 
+`RecordTags` exposes tags for todos, context topics, and plans. Plan steps and
+links do not carry tags and do not implement it.
+
 Links derive their title from the link type and endpoints. Repositories are
 identity rows without a lifecycle status and keep their own shape.
 

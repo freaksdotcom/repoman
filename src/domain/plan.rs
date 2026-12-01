@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domain::impl_record_access;
-use crate::domain::{PlanId, RecordMeta, RecordRevision, Revision, Status, StepId};
+use crate::domain::{PlanId, RecordMeta, RecordRevision, RecordTags, Revision, Status, StepId};
 
 /// How a plan's steps are managed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -82,5 +82,11 @@ impl_record_access!(Plan, PlanId);
 impl RecordRevision for Plan {
     fn revision(&self) -> Revision {
         self.revision
+    }
+}
+
+impl RecordTags for Plan {
+    fn tags(&self) -> &[String] {
+        &self.tags
     }
 }
