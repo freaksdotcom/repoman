@@ -1,5 +1,7 @@
 //! Public read, list, search, and save interface for record stores.
 
+use chrono::{DateTime, Utc};
+
 use crate::domain::{
     ContextTopic, Link, LinkDomain, Plan, PlanId, RecordInfo, RecordRef, RecordTags, RepositoryKey,
     Revision, Status, Todo, TodoId, TopicId,
@@ -14,6 +16,9 @@ pub struct RecordFilter {
     pub tags: Vec<String>,
     /// Exact owner match for todos and plans.
     pub owner: Option<String>,
+    /// Include scheduled records whose `review_after` is at or before this
+    /// time. `None` does not apply the schedule rule.
+    pub review_due_by: Option<DateTime<Utc>>,
     /// Include tombstone records.
     pub include_removed: bool,
     /// Maximum number of records to return.
@@ -43,6 +48,14 @@ impl RecordFilter {
             (None, _) => true,
             (Some(expected), Some(actual)) => actual == expected,
             (Some(_), None) => false,
+        }
+    }
+
+    /// Returns true when a blocked or deferred record is due.
+    pub fn matches_schedule(&self, review_after: Option<DateTime<Utc>>) -> bool {
+        match (self.review_due_by, review_after) {
+            (None, _) | (Some(_), None) => true,
+            (Some(due_by), Some(review_after)) => review_after <= due_by,
         }
     }
 }

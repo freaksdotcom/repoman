@@ -4,6 +4,8 @@
 //! Reads go through current views that select the highest revision. Saves append
 //! one snapshot and one `changes` row in a single transaction.
 
+pub mod vector;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -16,9 +18,11 @@ use super::import::{ImportChange, ImportSnapshot, ImportSummary};
 use super::{RecordFilter, RecordStore, SearchHit};
 use crate::domain::{
     ChangeAction, ContextSection, ContextTopic, Link, LinkDomain, LinkId, LinkType, Plan, PlanId,
-    PlanMode, PlanStep, RecordMeta, RecordRef, RepositoryKey, Revision, Status, Todo, TodoId,
-    TopicId,
+    PlanMode, PlanStep, RecordMeta, RecordRef, RepositoryKey, Revision, StateError, StateErrorCode,
+    Status, Todo, TodoId, TopicId,
 };
+
+pub use vector::{EmbeddingChunkId, StoredEmbeddingChunk};
 
 /// Errors from the native SQLite store.
 #[derive(Debug, Error)]
@@ -39,6 +43,9 @@ pub enum SqliteStoreError {
     /// A stored value failed domain validation.
     #[error("invalid record: {0}")]
     Invalid(String),
+    /// The database was written by a newer binary.
+    #[error("schema version {found} is newer than supported version {supported}")]
+    SchemaTooNew { found: i64, supported: i64 },
     /// The supplied expected revision does not match the current revision.
     #[error("stale revision: expected {expected}, current {current:?}")]
     StaleRevision {
@@ -48,6 +55,41 @@ pub enum SqliteStoreError {
     /// The shared status machine does not allow the requested transition.
     #[error("invalid status transition: {from} -> {to}")]
     InvalidTransition { from: String, to: String },
+}
+
+impl SqliteStoreError {
+    /// Returns the stable CLI error code for this store failure.
+    pub fn state_code(&self) -> StateErrorCode {
+        match self {
+            Self::Sqlite(error) => match error {
+                rusqlite::Error::SqliteFailure(code, _)
+                    if matches!(
+                        code.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    ) =>
+                {
+                    StateErrorCode::StateStoreBusy
+                }
+                _ => StateErrorCode::StateStoreIo,
+            },
+            Self::Json(_) | Self::Time(_) | Self::Invalid(_) => StateErrorCode::StateInvalidRecord,
+            Self::Io(_) => StateErrorCode::StateStoreIo,
+            Self::SchemaTooNew { .. } => StateErrorCode::StateStoreSchemaTooNew,
+            Self::StaleRevision { .. } => StateErrorCode::StateStaleRevision,
+            Self::InvalidTransition { .. } => StateErrorCode::StateInvalidTransition,
+        }
+    }
+
+    /// Converts this failure into the structured CLI error contract.
+    pub fn to_state_error(&self) -> StateError {
+        StateError::new(self.state_code(), self.to_string())
+    }
+}
+
+impl From<SqliteStoreError> for StateError {
+    fn from(value: SqliteStoreError) -> Self {
+        value.to_state_error()
+    }
 }
 
 /// SQLite-backed repository state store.
@@ -117,13 +159,14 @@ impl SqliteStore {
         )?;
         if version == 0 {
             self.connection.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
-                [format_time(Utc::now())],
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                params![SUPPORTED_SCHEMA_VERSION, format_time(Utc::now())],
             )?;
-        } else if version > 1 {
-            return Err(SqliteStoreError::Invalid(format!(
-                "unsupported schema version {version}"
-            )));
+        } else if version > SUPPORTED_SCHEMA_VERSION {
+            return Err(SqliteStoreError::SchemaTooNew {
+                found: version,
+                supported: SUPPORTED_SCHEMA_VERSION,
+            });
         }
         Ok(())
     }
@@ -322,7 +365,11 @@ impl RecordStore for SqliteStore {
             .into_iter()
             .map(todo_from_row)
             .collect::<Result<Vec<_>, _>>()?;
-        todos.retain(|todo| filter.matches(todo) && filter.matches_owner(todo.owner.as_deref()));
+        todos.retain(|todo| {
+            filter.matches(todo)
+                && filter.matches_owner(todo.owner.as_deref())
+                && filter.matches_schedule(todo.review_after)
+        });
         if let Some(limit) = filter.limit {
             todos.truncate(limit);
         }
@@ -662,6 +709,8 @@ impl RecordStore for SqliteStore {
         Ok(link)
     }
 }
+
+const SUPPORTED_SCHEMA_VERSION: i64 = 1;
 
 const TODO_COLUMNS: &str = "todo_id, revision, title, description, status, owner, sort_order, verification, blocking_reason, review_after, tags_json, created_at, updated_at, started_at, completed_at";
 const PLAN_COLUMNS: &str = "plan_id, revision, title, description, mode, owner, steps_json, tags_json, status, blocking_reason, cancellation_reason, verification, created_at, updated_at, started_at, completed_at";
@@ -1392,6 +1441,21 @@ mod tests {
     }
 
     #[test]
+    fn store_errors_map_to_stable_cli_codes() {
+        let error = SqliteStoreError::StaleRevision {
+            expected: Revision::FIRST,
+            current: None,
+        };
+        assert_eq!(error.state_code(), StateErrorCode::StateStaleRevision);
+
+        let error = SqliteStoreError::InvalidTransition {
+            from: "open".to_owned(),
+            to: "completed".to_owned(),
+        };
+        assert_eq!(error.state_code(), StateErrorCode::StateInvalidTransition);
+    }
+
+    #[test]
     fn saves_and_reads_todos_with_revisions() {
         let mut store = store();
         let repository = RepositoryKey::new("repo1");
@@ -1583,6 +1647,38 @@ mod tests {
         let hits = store.search(&repository, "alpha", 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].record_id, "t1");
+    }
+
+    #[test]
+    fn scheduled_todos_are_hidden_until_their_review_time() {
+        let mut store = store();
+        let repository = RepositoryKey::new("repo1");
+        let mut todo = Todo::new(TodoId::new("t1"), "Scheduled", at(0));
+        todo.set_status(Status::Blocked);
+        todo.set_review_after(Some(at(100)));
+        store.save_todo(&repository, todo, None).unwrap();
+
+        let before_due = store
+            .todos(
+                &repository,
+                &RecordFilter {
+                    review_due_by: Some(at(99)),
+                    ..RecordFilter::default()
+                },
+            )
+            .unwrap();
+        assert!(before_due.is_empty());
+
+        let due = store
+            .todos(
+                &repository,
+                &RecordFilter {
+                    review_due_by: Some(at(100)),
+                    ..RecordFilter::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(due.len(), 1);
     }
 
     #[test]
