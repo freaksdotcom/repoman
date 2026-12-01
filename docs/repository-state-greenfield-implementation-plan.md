@@ -146,7 +146,8 @@ snapshots that have no legacy event.
   `--expected-revision`, validates size limits and transitions, inserts the next
   snapshot, inserts a `changes` row, and records the request result.
 - Model shared record fields with `RecordMeta<Id>`, and expose `id`, `title`,
-  and `status` through `RecordInfo` and timestamps through `RecordTimestamps`.
+  and `status` through `RecordInfo`, timestamps through `RecordTimestamps`, and
+  snapshot revision through `RecordRevision`.
 - Implement current views for todos, context topics, plans, and links.
 - Implement tombstones, restore, `history show`, and `history prune`.
 - Implement request lookup before revision validation. A matching request hash

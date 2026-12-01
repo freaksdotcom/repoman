@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::impl_record_access;
-use crate::domain::{RecordMeta, Revision, SectionId, TopicId};
+use crate::domain::{RecordMeta, RecordRevision, Revision, SectionId, TopicId};
 
 /// Heading level for a context section.
 ///
@@ -88,10 +88,16 @@ impl ContextTopic {
 
 impl_record_access!(ContextTopic, TopicId);
 
+impl RecordRevision for ContextTopic {
+    fn revision(&self) -> Revision {
+        self.revision
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Revision, Status, TopicId};
+    use crate::domain::{RecordRevision, Revision, Status, TopicId};
     use chrono::{DateTime, Utc};
 
     #[test]
@@ -126,5 +132,6 @@ mod tests {
             tags: Vec::new(),
         };
         assert!(!topic.is_live());
+        assert_eq!(topic.revision(), Revision::FIRST);
     }
 }

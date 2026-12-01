@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::Status;
+use crate::domain::{Revision, Status};
 
 /// Common metadata shared by todos, context topics, plans, and plan steps.
 ///
@@ -86,6 +86,12 @@ pub trait RecordTimestamps {
 
     /// When the record reached a terminal status, if it has.
     fn completed_at(&self) -> Option<DateTime<Utc>>;
+}
+
+/// Snapshot revision accessor for versioned record types.
+pub trait RecordRevision {
+    /// Returns the record's snapshot revision.
+    fn revision(&self) -> Revision;
 }
 
 impl<Id> RecordTimestamps for RecordMeta<Id> {

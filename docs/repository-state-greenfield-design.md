@@ -510,6 +510,9 @@ Todos, context topics, plans, and plan steps share one metadata value:
 four timestamp fields. `title()` returns `Cow<'_, str>`: stored titles borrow,
 and derived titles own their value.
 
+`RecordRevision` exposes the snapshot revision for versioned records. Plan steps
+share their plan's revision and do not implement it.
+
 Links derive their title from the link type and endpoints. Repositories are
 identity rows without a lifecycle status and keep their own shape.
 

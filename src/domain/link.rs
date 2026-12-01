@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::domain::{
-    PlanId, RecordInfo, RecordTimestamps, RepositoryKey, Revision, Status, TodoId, TopicId,
+    PlanId, RecordInfo, RecordRevision, RecordTimestamps, RepositoryKey, Revision, Status, TodoId,
+    TopicId,
 };
 
 /// Domain of one endpoint of a link.
@@ -214,6 +215,12 @@ impl RecordTimestamps for Link {
     }
 }
 
+impl RecordRevision for Link {
+    fn revision(&self) -> Revision {
+        self.revision
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +287,6 @@ mod tests {
         assert_eq!(link.updated_at(), at);
         assert_eq!(link.started_at(), Some(at));
         assert_eq!(link.completed_at(), None);
+        assert_eq!(link.revision(), Revision::FIRST);
     }
 }
