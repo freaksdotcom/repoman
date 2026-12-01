@@ -321,6 +321,10 @@ CREATE INDEX plan_snapshots_status_idx
     ON plan_snapshots(repository_id, status, revision DESC);
 CREATE INDEX link_snapshots_current_idx
     ON link_snapshots(repository_id, link_id, revision DESC);
+CREATE INDEX link_snapshots_source_idx
+    ON link_snapshots(repository_id, source_domain, source_id, revision DESC);
+CREATE INDEX link_snapshots_target_idx
+    ON link_snapshots(repository_id, target_domain, target_id, revision DESC);
 CREATE INDEX embedding_chunks_record_idx
     ON embedding_chunks(repository_id, domain, record_id, record_revision);
 ```
@@ -591,6 +595,8 @@ identity rows without a lifecycle status and keep their own shape.
 - The target must exist and not be removed when the link is created.
 - A live link uses status `active`. Removing a link sets status `removed` and
   `completed_at`.
+- A `LinkIndex` built from a set of links answers `links_from` and `links_to`
+  for a `RecordRef`. The importer builds one index per repository.
 
 ## Status Transitions
 

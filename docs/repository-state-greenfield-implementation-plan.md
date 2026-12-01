@@ -198,6 +198,7 @@ snapshots that have no legacy event.
   queries.
 - Implement `RecordInfo` and `RecordTimestamps` for links, deriving the title
   from the link type and endpoints.
+- Build a per-repository link index for source and target lookups.
 - Validate direction rules: `tracks`, `informed_by`, `references`, and
   `supersedes`.
 - Report dangling targets as `state-dangling-link` during validation.

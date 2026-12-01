@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 
 use chrono::{DateTime, Utc};
@@ -214,6 +215,73 @@ impl RecordRevision for Link {
     }
 }
 
+/// Queries links by source or target record.
+pub trait LinkLookup {
+    /// Returns links whose source is `record`.
+    fn links_from(&self, record: &RecordRef) -> Vec<&Link>;
+
+    /// Returns links whose target is `record`.
+    fn links_to(&self, record: &RecordRef) -> Vec<&Link>;
+}
+
+/// A set of links indexed by source and target endpoint.
+#[derive(Debug, Default)]
+pub struct LinkIndex {
+    links: Vec<Link>,
+    by_source: HashMap<(LinkDomain, String), Vec<usize>>,
+    by_target: HashMap<(LinkDomain, String), Vec<usize>>,
+}
+
+impl LinkIndex {
+    /// Builds an endpoint index from an iterator of links.
+    pub fn new(links: impl IntoIterator<Item = Link>) -> Self {
+        let links: Vec<Link> = links.into_iter().collect();
+        let mut by_source: HashMap<(LinkDomain, String), Vec<usize>> = HashMap::new();
+        let mut by_target: HashMap<(LinkDomain, String), Vec<usize>> = HashMap::new();
+        for (index, link) in links.iter().enumerate() {
+            by_source
+                .entry((link.source.domain, link.source.id.clone()))
+                .or_default()
+                .push(index);
+            by_target
+                .entry((link.target.domain, link.target.id.clone()))
+                .or_default()
+                .push(index);
+        }
+        Self {
+            links,
+            by_source,
+            by_target,
+        }
+    }
+
+    /// Returns the number of indexed links.
+    pub fn len(&self) -> usize {
+        self.links.len()
+    }
+
+    /// Returns true when no links are indexed.
+    pub fn is_empty(&self) -> bool {
+        self.links.is_empty()
+    }
+}
+
+impl LinkLookup for LinkIndex {
+    fn links_from(&self, record: &RecordRef) -> Vec<&Link> {
+        self.by_source
+            .get(&(record.domain, record.id.clone()))
+            .map(|indices| indices.iter().map(|&index| &self.links[index]).collect())
+            .unwrap_or_default()
+    }
+
+    fn links_to(&self, record: &RecordRef) -> Vec<&Link> {
+        self.by_target
+            .get(&(record.domain, record.id.clone()))
+            .map(|indices| indices.iter().map(|&index| &self.links[index]).collect())
+            .unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +322,42 @@ mod tests {
         assert!(LinkType::References.allows(LinkDomain::Context, LinkDomain::Plan));
         assert!(LinkType::Supersedes.allows(LinkDomain::Plan, LinkDomain::Plan));
         assert!(!LinkType::Supersedes.allows(LinkDomain::Plan, LinkDomain::Todo));
+    }
+
+    fn link(source: RecordRef, target: RecordRef, link_type: LinkType) -> Link {
+        let key = RepositoryKey::new("abc123");
+        let link_id = LinkId::derive(&key, &source, &target, link_type);
+        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
+        Link {
+            link_id,
+            revision: Revision::FIRST,
+            status: Status::Active,
+            source,
+            target,
+            link_type,
+            created_at: at,
+            updated_at: at,
+            started_at: None,
+            completed_at: None,
+        }
+    }
+
+    #[test]
+    fn link_index_finds_links_by_endpoint() {
+        let plan = RecordRef::plan(&PlanId::new("p1"));
+        let todo = RecordRef::todo(&TodoId::new("t1"));
+        let context = RecordRef::context(&TopicId::new("c1"));
+        let index = LinkIndex::new(vec![
+            link(plan.clone(), todo.clone(), LinkType::Tracks),
+            link(todo.clone(), context.clone(), LinkType::InformedBy),
+        ]);
+
+        assert_eq!(index.len(), 2);
+        assert_eq!(index.links_from(&plan).len(), 1);
+        assert_eq!(index.links_to(&todo).len(), 1);
+        assert_eq!(index.links_from(&todo).len(), 1);
+        assert_eq!(index.links_to(&context).len(), 1);
+        assert!(index.links_from(&context).is_empty());
     }
 
     #[test]

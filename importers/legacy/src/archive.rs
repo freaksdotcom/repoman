@@ -609,7 +609,7 @@ fn event_order(event: &LegacyEvent) -> (String, String, i64, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use repo_state_tools::domain::{ChangeAction, RecordTags, StepId};
+    use repo_state_tools::domain::{ChangeAction, LinkIndex, LinkLookup, RecordTags, StepId};
 
     fn setup() -> Connection {
         let connection = Connection::open_in_memory().unwrap();
@@ -813,6 +813,17 @@ mod tests {
         let link = &archive.links[0].record;
         assert_eq!(link.source.domain, LinkDomain::Plan);
         assert_eq!(link.target.domain, LinkDomain::Context);
+        let index = LinkIndex::new(
+            archive
+                .links
+                .iter()
+                .filter(|record| record.repository_key == "repo1")
+                .map(|record| record.record.clone()),
+        );
+        let plan_ref = RecordRef::new(LinkDomain::Plan, "p1");
+        let context_ref = RecordRef::new(LinkDomain::Context, "c1");
+        assert_eq!(index.links_from(&plan_ref).len(), 1);
+        assert_eq!(index.links_to(&context_ref).len(), 1);
         assert_eq!(archive.changes.len(), 2);
         assert_eq!(archive.changes[0].action, ChangeAction::Create);
         assert_eq!(archive.changes[0].domain, "context");
