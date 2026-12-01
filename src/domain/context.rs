@@ -1,10 +1,9 @@
 use std::fmt;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::domain::{Revision, SectionId, Status, TopicId};
+use crate::domain::{RecordMeta, Revision, SectionId, TopicId};
 
 /// Heading level for a context section.
 ///
@@ -69,32 +68,27 @@ pub struct ContextSection {
 /// One full revision of a context topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextTopic {
-    pub topic_id: TopicId,
+    #[serde(flatten)]
+    pub meta: RecordMeta<TopicId>,
     pub revision: Revision,
-    pub status: Status,
-    pub title: String,
     pub summary: String,
     /// Canonical ordered sections. The structure is stored directly and is
     /// never rebuilt by parsing a Markdown field.
     pub sections: Vec<ContextSection>,
     pub tags: Vec<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
 }
 
 impl ContextTopic {
     /// Returns true when this snapshot is not a tombstone.
     pub fn is_live(&self) -> bool {
-        self.status.is_live()
+        self.meta.is_live()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Revision, TopicId};
+    use crate::domain::{Revision, Status, TopicId};
     use chrono::{DateTime, Utc};
 
     #[test]
@@ -114,17 +108,19 @@ mod tests {
     fn removed_topic_is_not_live() {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let topic = ContextTopic {
-            topic_id: TopicId::new("t1"),
+            meta: RecordMeta {
+                id: TopicId::new("t1"),
+                title: "title".to_owned(),
+                status: Status::Removed,
+                created_at: at,
+                updated_at: at,
+                started_at: None,
+                completed_at: Some(at),
+            },
             revision: Revision::FIRST,
-            status: Status::Removed,
-            title: "title".to_owned(),
             summary: String::new(),
             sections: Vec::new(),
             tags: Vec::new(),
-            created_at: at,
-            updated_at: at,
-            started_at: None,
-            completed_at: Some(at),
         };
         assert!(!topic.is_live());
     }

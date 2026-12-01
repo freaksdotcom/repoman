@@ -145,6 +145,8 @@ snapshots that have no legacy event.
 - Implement one append function that reads the current revision, checks
   `--expected-revision`, validates size limits and transitions, inserts the next
   snapshot, inserts a `changes` row, and records the request result.
+- Model shared record fields with `RecordMeta<Id>`: id, title, status, and the
+  four timestamps.
 - Implement current views for todos, context topics, plans, and links.
 - Implement tombstones, restore, `history show`, and `history prune`.
 - Implement request lookup before revision validation. A matching request hash

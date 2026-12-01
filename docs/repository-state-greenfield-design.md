@@ -497,6 +497,18 @@ through the normal domain commands before acting on it.
   `chunk_max_bytes`, and `index_generation`. A model or dimension change requires
   `reindex`; a mismatch fails with `state-vector-model-mismatch`.
 
+## Common Metadata
+
+Todos, context topics, plans, and plan steps share one metadata value:
+
+- `id`, mapped to the domain-specific key column in storage
+- `title`
+- `status`
+- `created_at`, `updated_at`, `started_at`, and `completed_at`
+
+Links are associations without a title, and repositories are identity rows
+without a lifecycle status. Both keep their own shapes.
+
 ## Domain Rules
 
 ### Todos

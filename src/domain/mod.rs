@@ -10,6 +10,7 @@ mod context;
 mod error;
 mod id;
 mod link;
+mod meta;
 mod plan;
 mod repository;
 mod status;
@@ -20,6 +21,7 @@ pub use context::{ContextSection, ContextTopic, HeadingLevel, HeadingLevelError}
 pub use error::{StateError, StateErrorCode};
 pub use id::{PlanId, RepositoryId, RepositoryKey, Revision, SectionId, StepId, TodoId, TopicId};
 pub use link::{Link, LinkDomain, LinkId, LinkType, RecordRef};
+pub use meta::RecordMeta;
 pub use plan::{Plan, PlanMode, PlanStep};
 pub use repository::Repository;
 pub use status::Status;

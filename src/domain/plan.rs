@@ -1,7 +1,6 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{PlanId, Revision, Status, StepId};
+use crate::domain::{PlanId, RecordMeta, Revision, Status, StepId};
 
 /// How a plan's steps are managed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -26,34 +25,27 @@ impl PlanMode {
 /// One step inside a plan snapshot.
 ///
 /// Steps share the plan's revision history and are not independently versioned.
-/// Positions are one-based and unique within a plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanStep {
-    pub id: StepId,
-    pub title: String,
-    pub status: Status,
+    #[serde(flatten)]
+    pub meta: RecordMeta<StepId>,
     pub verification: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
 }
 
 impl PlanStep {
     /// Returns true when the step is completed.
     pub const fn is_complete(&self) -> bool {
-        matches!(self.status, Status::Completed)
+        matches!(self.meta.status, Status::Completed)
     }
 }
 
 /// One full revision of a plan record, including its complete ordered step list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
-    pub plan_id: PlanId,
+    #[serde(flatten)]
+    pub meta: RecordMeta<PlanId>,
     pub revision: Revision,
-    pub title: String,
     pub objective: String,
-    pub status: Status,
     pub mode: PlanMode,
     /// Stored owner text. New writes normalize through actor identity, but
     /// legacy imports preserve values such as `root` that are not `user@host`.
@@ -63,16 +55,12 @@ pub struct Plan {
     pub blocking_reason: Option<String>,
     pub cancellation_reason: Option<String>,
     pub verification: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
 }
 
 impl Plan {
     /// Returns true when this snapshot is not a tombstone.
     pub fn is_live(&self) -> bool {
-        self.status.is_live()
+        self.meta.is_live()
     }
 
     /// Returns true when every non-removed step is completed.
@@ -81,7 +69,7 @@ impl Plan {
     pub fn can_complete(&self) -> bool {
         self.steps
             .iter()
-            .filter(|step| step.status != Status::Removed)
-            .all(|step| step.status == Status::Completed)
+            .filter(|step| step.meta.status != Status::Removed)
+            .all(|step| step.meta.status == Status::Completed)
     }
 }
