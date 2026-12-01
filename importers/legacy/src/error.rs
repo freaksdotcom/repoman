@@ -5,12 +5,16 @@ use thiserror::Error;
 pub enum ImportError {
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Store(#[from] repo_state_tools::store::SqliteStoreError),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid legacy event {event_id}: {message}")]
     Invalid { event_id: String, message: String },
+    #[error("repository {key:?} is missing from the archive index")]
+    MissingRepository { key: String },
     #[error("legacy eventlog store is read-only")]
     ReadOnly,
 }

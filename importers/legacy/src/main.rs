@@ -2,6 +2,7 @@ mod archive;
 mod error;
 mod mapping;
 mod markdown;
+mod persist;
 mod store;
 
 use std::io::{self, Write};
@@ -35,12 +36,27 @@ fn run() -> Result<(), ImportError> {
         include_original: options.compare,
     };
     let archive = archive::read_path(&source, import_options)?;
+    let report = match &options.database {
+        Some(database) => Some(persist::write_archive(&archive, database)?),
+        None => None,
+    };
     if options.compare {
         print_compare(&archive, options.json)?;
+        if let Some(report) = &report {
+            print_import_status(report)?;
+        }
     } else if options.json {
-        write_stdout(&serde_json::to_string_pretty(&archive)?)?;
+        if let Some(report) = &report {
+            let output = serde_json::json!({
+                "import": report,
+                "archive": &archive,
+            });
+            write_stdout(&serde_json::to_string_pretty(&output)?)?;
+        } else {
+            write_stdout(&serde_json::to_string_pretty(&archive)?)?;
+        }
     } else {
-        print_summary(&archive, selection)?;
+        print_summary(&archive, selection, report.as_ref())?;
     }
     Ok(())
 }
@@ -71,6 +87,9 @@ struct Options {
     /// followed by the mapped Rust record.
     #[arg(long)]
     compare: bool,
+    /// Write the mapped snapshots and changes into a native SQLite database.
+    #[arg(long, value_name = "PATH")]
+    database: Option<PathBuf>,
 }
 
 impl Options {
@@ -94,8 +113,15 @@ fn default_source() -> PathBuf {
     PathBuf::from(home).join(".mempalace/palace.pre-rebuild-20261105-144627")
 }
 
-fn print_summary(archive: &ImportedArchive, selection: Selection) -> Result<(), ImportError> {
+fn print_summary(
+    archive: &ImportedArchive,
+    selection: Selection,
+    report: Option<&persist::ImportReport>,
+) -> Result<(), ImportError> {
     let mut stdout = io::stdout().lock();
+    if let Some(report) = report {
+        write_import_status(&mut stdout, report)?;
+    }
     writeln!(stdout, "source: {}", archive.source)?;
     writeln!(
         stdout,
@@ -142,6 +168,36 @@ fn print_summary(archive: &ImportedArchive, selection: Selection) -> Result<(), 
         archive.link_record_count(),
         archive.live_link_count()
     )?;
+    Ok(())
+}
+
+fn print_import_status(report: &persist::ImportReport) -> Result<(), ImportError> {
+    let mut stderr = io::stderr().lock();
+    write_import_status(&mut stderr, report)
+}
+
+fn write_import_status(
+    writer: &mut impl Write,
+    report: &persist::ImportReport,
+) -> Result<(), ImportError> {
+    writeln!(writer, "database: {}", report.database.display())?;
+    writeln!(
+        writer,
+        "imported: {} snapshots, {} changes",
+        report.summary.snapshots, report.summary.changes
+    )?;
+    writeln!(
+        writer,
+        "repositories touched: {}",
+        report.summary.repositories
+    )?;
+    if report.summary.skipped_snapshots > 0 || report.summary.skipped_changes > 0 {
+        writeln!(
+            writer,
+            "skipped: {} snapshots, {} changes",
+            report.summary.skipped_snapshots, report.summary.skipped_changes
+        )?;
+    }
     Ok(())
 }
 

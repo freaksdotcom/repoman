@@ -546,9 +546,14 @@ Each save appends the next snapshot revision, enforces the expected revision and
 the shared transition matrix, and writes one `changes` row in the same
 transaction.
 
+`SqliteStore::import` is the batch path for legacy data. It preserves supplied
+record revisions, bypasses command-layer transition checks, and inserts supplied
+change rows in one transaction. Repeating a batch skips existing snapshot and
+change rows.
+
 The legacy importer implements the read, list, search, and link methods for its
-in-memory eventlog archive. Its save methods return a read-only error because
-the importer never persists.
+in-memory eventlog archive. Those save methods return a read-only error. When a
+database path is supplied, the importer persists through `SqliteStore::import`.
 
 ## Domain Rules
 

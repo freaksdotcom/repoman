@@ -4,13 +4,15 @@
 //! Reads go through current views that select the highest revision. Saves append
 //! one snapshot and one `changes` row in a single transaction.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
+use super::import::{ImportChange, ImportSnapshot, ImportSummary};
 use crate::domain::{
     ChangeAction, ContextSection, ContextTopic, Link, LinkDomain, LinkId, LinkType, Plan, PlanId,
     PlanMode, PlanStep, RecordFilter, RecordMeta, RecordRef, RecordStore, RepositoryKey, Revision,
@@ -151,6 +153,105 @@ impl SqliteStore {
                 |row| row.get(0),
             )
             .map_err(Into::into)
+    }
+
+    /// Imports snapshots and change rows in one immediate transaction.
+    ///
+    /// Supplied revisions are preserved and transitions are not validated
+    /// because legacy histories can contain sequences the command layer
+    /// rejects. Rows that already exist at the same snapshot revision are left
+    /// unchanged, so a repeated import is idempotent.
+    pub fn import<'a>(
+        &mut self,
+        snapshots: impl IntoIterator<Item = ImportSnapshot<'a>>,
+        changes: impl IntoIterator<Item = ImportChange<'a>>,
+    ) -> Result<ImportSummary, SqliteStoreError> {
+        let snapshots: Vec<ImportSnapshot<'a>> = snapshots.into_iter().collect();
+        let changes: Vec<ImportChange<'a>> = changes.into_iter().collect();
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let mut repositories = BTreeMap::new();
+        for snapshot in &snapshots {
+            let repository = snapshot.repository();
+            if !repositories.contains_key(repository.as_str()) {
+                let id = Self::ensure_repository(&transaction, repository)?;
+                repositories.insert(repository.as_str().to_owned(), id);
+            }
+        }
+        for change in &changes {
+            if !repositories.contains_key(change.repository.as_str()) {
+                let id = Self::ensure_repository(&transaction, change.repository)?;
+                repositories.insert(change.repository.as_str().to_owned(), id);
+            }
+        }
+
+        let mut summary = ImportSummary {
+            repositories: repositories.len(),
+            ..ImportSummary::default()
+        };
+        for snapshot in &snapshots {
+            let repository_id = repositories[snapshot.repository().as_str()];
+            let inserted = match snapshot {
+                ImportSnapshot::Todo { record, .. } => insert_todo_snapshot(
+                    &transaction,
+                    repository_id,
+                    record,
+                    record.revision,
+                    ConflictPolicy::Ignore,
+                )?,
+                ImportSnapshot::Plan { record, .. } => insert_plan_snapshot(
+                    &transaction,
+                    repository_id,
+                    record,
+                    record.revision,
+                    ConflictPolicy::Ignore,
+                )?,
+                ImportSnapshot::Context { record, .. } => insert_context_snapshot(
+                    &transaction,
+                    repository_id,
+                    record,
+                    record.revision,
+                    ConflictPolicy::Ignore,
+                )?,
+                ImportSnapshot::Link { record, .. } => insert_link_snapshot(
+                    &transaction,
+                    repository_id,
+                    record,
+                    record.revision,
+                    ConflictPolicy::Ignore,
+                )?,
+            };
+            if inserted {
+                summary.snapshots += 1;
+            } else {
+                summary.skipped_snapshots += 1;
+            }
+        }
+        for change in &changes {
+            let repository_id = repositories[change.repository.as_str()];
+            let inserted = insert_change(
+                &transaction,
+                repository_id,
+                ChangeEntry {
+                    domain: change.domain.as_str(),
+                    record_id: change.record_id,
+                    revision: change.revision,
+                    action: change.action.clone(),
+                },
+                change.actor,
+                change.occurred_at,
+                ConflictPolicy::Ignore,
+            )?;
+            if inserted {
+                summary.changes += 1;
+            } else {
+                summary.skipped_changes += 1;
+            }
+        }
+        transaction.commit()?;
+        Ok(summary)
     }
 }
 
@@ -407,36 +508,12 @@ impl RecordStore for SqliteStore {
             next_snapshot_revision(current, expected_revision, todo.meta.status)?;
         todo.revision = next_revision;
 
-        let review_after = todo.review_after.map(format_time);
-        let tags_json = serde_json::to_string(&todo.tags)?;
-        let created_at = format_time(todo.meta.created_at);
-        let updated_at = format_time(todo.meta.updated_at);
-        let started_at = todo.meta.started_at.map(format_time);
-        let completed_at = todo.meta.completed_at.map(format_time);
-        transaction.execute(
-            "INSERT INTO todo_snapshots (
-                repository_id, todo_id, revision, title, description, status, owner, sort_order,
-                verification, blocking_reason, review_after, tags_json, created_at, updated_at,
-                started_at, completed_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-            params![
-                repository_id,
-                todo.meta.id.as_str(),
-                next_revision.get() as i64,
-                &todo.meta.title,
-                &todo.description,
-                todo.meta.status.as_str(),
-                todo.owner.as_deref(),
-                todo.sort_order,
-                todo.verification.as_deref(),
-                todo.blocking_reason.as_deref(),
-                review_after,
-                tags_json,
-                created_at,
-                updated_at,
-                started_at,
-                completed_at,
-            ],
+        insert_todo_snapshot(
+            &transaction,
+            repository_id,
+            &todo,
+            next_revision,
+            ConflictPolicy::Append,
         )?;
         insert_change(
             &transaction,
@@ -449,6 +526,7 @@ impl RecordStore for SqliteStore {
             },
             &self.actor,
             todo.meta.updated_at,
+            ConflictPolicy::Append,
         )?;
         transaction.commit()?;
         Ok(todo)
@@ -473,37 +551,12 @@ impl RecordStore for SqliteStore {
             next_snapshot_revision(current, expected_revision, plan.meta.status)?;
         plan.revision = next_revision;
 
-        let steps_json = serde_json::to_string(&plan.steps)?;
-        let tags_json = serde_json::to_string(&plan.tags)?;
-        let created_at = format_time(plan.meta.created_at);
-        let updated_at = format_time(plan.meta.updated_at);
-        let started_at = plan.meta.started_at.map(format_time);
-        let completed_at = plan.meta.completed_at.map(format_time);
-        transaction.execute(
-            "INSERT INTO plan_snapshots (
-                repository_id, plan_id, revision, title, description, mode, owner, steps_json,
-                tags_json, status, blocking_reason, cancellation_reason, verification,
-                created_at, updated_at, started_at, completed_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-            params![
-                repository_id,
-                plan.meta.id.as_str(),
-                next_revision.get() as i64,
-                &plan.meta.title,
-                &plan.description,
-                plan.mode.as_str(),
-                plan.owner.as_deref(),
-                steps_json,
-                tags_json,
-                plan.meta.status.as_str(),
-                plan.blocking_reason.as_deref(),
-                plan.cancellation_reason.as_deref(),
-                plan.verification.as_deref(),
-                created_at,
-                updated_at,
-                started_at,
-                completed_at,
-            ],
+        insert_plan_snapshot(
+            &transaction,
+            repository_id,
+            &plan,
+            next_revision,
+            ConflictPolicy::Append,
         )?;
         insert_change(
             &transaction,
@@ -516,6 +569,7 @@ impl RecordStore for SqliteStore {
             },
             &self.actor,
             plan.meta.updated_at,
+            ConflictPolicy::Append,
         )?;
         transaction.commit()?;
         Ok(plan)
@@ -540,31 +594,12 @@ impl RecordStore for SqliteStore {
             next_snapshot_revision(current, expected_revision, context.meta.status)?;
         context.revision = next_revision;
 
-        let sections_json = serde_json::to_string(&context.sections)?;
-        let tags_json = serde_json::to_string(&context.tags)?;
-        let created_at = format_time(context.meta.created_at);
-        let updated_at = format_time(context.meta.updated_at);
-        let started_at = context.meta.started_at.map(format_time);
-        let completed_at = context.meta.completed_at.map(format_time);
-        transaction.execute(
-            "INSERT INTO context_topic_snapshots (
-                repository_id, topic_id, revision, title, description, sections_json, tags_json,
-                status, created_at, updated_at, started_at, completed_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                repository_id,
-                context.meta.id.as_str(),
-                next_revision.get() as i64,
-                &context.meta.title,
-                &context.description,
-                sections_json,
-                tags_json,
-                context.meta.status.as_str(),
-                created_at,
-                updated_at,
-                started_at,
-                completed_at,
-            ],
+        insert_context_snapshot(
+            &transaction,
+            repository_id,
+            &context,
+            next_revision,
+            ConflictPolicy::Append,
         )?;
         insert_change(
             &transaction,
@@ -577,6 +612,7 @@ impl RecordStore for SqliteStore {
             },
             &self.actor,
             context.meta.updated_at,
+            ConflictPolicy::Append,
         )?;
         transaction.commit()?;
         Ok(context)
@@ -601,30 +637,12 @@ impl RecordStore for SqliteStore {
             next_snapshot_revision(current, expected_revision, link.status)?;
         link.revision = next_revision;
 
-        let created_at = format_time(link.created_at);
-        let updated_at = format_time(link.updated_at);
-        let started_at = link.started_at.map(format_time);
-        let completed_at = link.completed_at.map(format_time);
-        transaction.execute(
-            "INSERT INTO link_snapshots (
-                repository_id, link_id, revision, status, source_domain, source_id,
-                target_domain, target_id, link_type, created_at, updated_at, started_at, completed_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                repository_id,
-                link.link_id.as_str(),
-                next_revision.get() as i64,
-                link.status.as_str(),
-                link.source.domain.as_str(),
-                &link.source.id,
-                link.target.domain.as_str(),
-                &link.target.id,
-                link.link_type.as_str(),
-                created_at,
-                updated_at,
-                started_at,
-                completed_at,
-            ],
+        insert_link_snapshot(
+            &transaction,
+            repository_id,
+            &link,
+            next_revision,
+            ConflictPolicy::Append,
         )?;
         insert_change(
             &transaction,
@@ -637,6 +655,7 @@ impl RecordStore for SqliteStore {
             },
             &self.actor,
             link.updated_at,
+            ConflictPolicy::Append,
         )?;
         transaction.commit()?;
         Ok(link)
@@ -880,6 +899,169 @@ fn link_from_row(row: LinkRow) -> Result<Link, SqliteStoreError> {
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ConflictPolicy {
+    Append,
+    Ignore,
+}
+
+impl ConflictPolicy {
+    fn on_conflict(self, target: &str) -> String {
+        match self {
+            Self::Append => String::new(),
+            Self::Ignore => format!(" ON CONFLICT({target}) DO NOTHING"),
+        }
+    }
+}
+
+fn insert_todo_snapshot(
+    connection: &Connection,
+    repository_id: i64,
+    todo: &Todo,
+    revision: Revision,
+    conflict: ConflictPolicy,
+) -> Result<bool, SqliteStoreError> {
+    let sql = format!(
+        "INSERT INTO todo_snapshots (
+            repository_id, todo_id, revision, title, description, status, owner, sort_order,
+            verification, blocking_reason, review_after, tags_json, created_at, updated_at,
+            started_at, completed_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16){}",
+        conflict.on_conflict("repository_id, todo_id, revision"),
+    );
+    let inserted = connection.execute(
+        &sql,
+        params![
+            repository_id,
+            todo.meta.id.as_str(),
+            revision.get() as i64,
+            &todo.meta.title,
+            &todo.description,
+            todo.meta.status.as_str(),
+            todo.owner.as_deref(),
+            todo.sort_order,
+            todo.verification.as_deref(),
+            todo.blocking_reason.as_deref(),
+            todo.review_after.map(format_time),
+            serde_json::to_string(&todo.tags)?,
+            format_time(todo.meta.created_at),
+            format_time(todo.meta.updated_at),
+            todo.meta.started_at.map(format_time),
+            todo.meta.completed_at.map(format_time),
+        ],
+    )?;
+    Ok(inserted > 0)
+}
+
+fn insert_plan_snapshot(
+    connection: &Connection,
+    repository_id: i64,
+    plan: &Plan,
+    revision: Revision,
+    conflict: ConflictPolicy,
+) -> Result<bool, SqliteStoreError> {
+    let sql = format!(
+        "INSERT INTO plan_snapshots (
+            repository_id, plan_id, revision, title, description, mode, owner, steps_json,
+            tags_json, status, blocking_reason, cancellation_reason, verification,
+            created_at, updated_at, started_at, completed_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17){}",
+        conflict.on_conflict("repository_id, plan_id, revision"),
+    );
+    let inserted = connection.execute(
+        &sql,
+        params![
+            repository_id,
+            plan.meta.id.as_str(),
+            revision.get() as i64,
+            &plan.meta.title,
+            &plan.description,
+            plan.mode.as_str(),
+            plan.owner.as_deref(),
+            serde_json::to_string(&plan.steps)?,
+            serde_json::to_string(&plan.tags)?,
+            plan.meta.status.as_str(),
+            plan.blocking_reason.as_deref(),
+            plan.cancellation_reason.as_deref(),
+            plan.verification.as_deref(),
+            format_time(plan.meta.created_at),
+            format_time(plan.meta.updated_at),
+            plan.meta.started_at.map(format_time),
+            plan.meta.completed_at.map(format_time),
+        ],
+    )?;
+    Ok(inserted > 0)
+}
+
+fn insert_context_snapshot(
+    connection: &Connection,
+    repository_id: i64,
+    context: &ContextTopic,
+    revision: Revision,
+    conflict: ConflictPolicy,
+) -> Result<bool, SqliteStoreError> {
+    let sql = format!(
+        "INSERT INTO context_topic_snapshots (
+            repository_id, topic_id, revision, title, description, sections_json, tags_json,
+            status, created_at, updated_at, started_at, completed_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12){}",
+        conflict.on_conflict("repository_id, topic_id, revision"),
+    );
+    let inserted = connection.execute(
+        &sql,
+        params![
+            repository_id,
+            context.meta.id.as_str(),
+            revision.get() as i64,
+            &context.meta.title,
+            &context.description,
+            serde_json::to_string(&context.sections)?,
+            serde_json::to_string(&context.tags)?,
+            context.meta.status.as_str(),
+            format_time(context.meta.created_at),
+            format_time(context.meta.updated_at),
+            context.meta.started_at.map(format_time),
+            context.meta.completed_at.map(format_time),
+        ],
+    )?;
+    Ok(inserted > 0)
+}
+
+fn insert_link_snapshot(
+    connection: &Connection,
+    repository_id: i64,
+    link: &Link,
+    revision: Revision,
+    conflict: ConflictPolicy,
+) -> Result<bool, SqliteStoreError> {
+    let sql = format!(
+        "INSERT INTO link_snapshots (
+            repository_id, link_id, revision, status, source_domain, source_id,
+            target_domain, target_id, link_type, created_at, updated_at, started_at, completed_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13){}",
+        conflict.on_conflict("repository_id, link_id, revision"),
+    );
+    let inserted = connection.execute(
+        &sql,
+        params![
+            repository_id,
+            link.link_id.as_str(),
+            revision.get() as i64,
+            link.status.as_str(),
+            link.source.domain.as_str(),
+            &link.source.id,
+            link.target.domain.as_str(),
+            &link.target.id,
+            link.link_type.as_str(),
+            format_time(link.created_at),
+            format_time(link.updated_at),
+            link.started_at.map(format_time),
+            link.completed_at.map(format_time),
+        ],
+    )?;
+    Ok(inserted > 0)
+}
+
 fn next_snapshot_revision(
     current: Option<(i64, String)>,
     expected: Option<Revision>,
@@ -968,9 +1150,14 @@ fn insert_change(
     entry: ChangeEntry<'_>,
     actor: &str,
     occurred_at: DateTime<Utc>,
-) -> Result<(), SqliteStoreError> {
-    connection.execute(
-        "INSERT INTO changes (repository_id, domain, record_id, record_revision, action, actor, occurred_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    conflict: ConflictPolicy,
+) -> Result<bool, SqliteStoreError> {
+    let sql = format!(
+        "INSERT INTO changes (repository_id, domain, record_id, record_revision, action, actor, occurred_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7){}",
+        conflict.on_conflict("repository_id, domain, record_id, record_revision"),
+    );
+    let inserted = connection.execute(
+        &sql,
         params![
             repository_id,
             entry.domain,
@@ -981,7 +1168,7 @@ fn insert_change(
             format_time(occurred_at),
         ],
     )?;
-    Ok(())
+    Ok(inserted > 0)
 }
 
 fn format_time(value: DateTime<Utc>) -> String {
@@ -1624,5 +1811,87 @@ mod tests {
             actions,
             vec!["create", "edit", "start", "remove", "restore"]
         );
+    }
+
+    #[test]
+    fn imports_exact_revisions_without_transition_checks_and_is_idempotent() {
+        let mut store = store();
+        let repository = RepositoryKey::new("repo1");
+        let mut open = Todo::new(TodoId::new("t1"), "Title", at(0));
+        open.revision = Revision::FIRST;
+        let mut completed = open.clone();
+        completed.revision = Revision::new(2).expect("valid revision");
+        completed.set_status(Status::Completed);
+        completed.set_verification(Some("ok".to_owned()));
+        completed.meta.set_completed_at(Some(at(1)));
+        completed.meta.touch(at(1));
+
+        let create = ChangeAction::Create;
+        let complete = ChangeAction::Complete;
+        let snapshots = vec![
+            ImportSnapshot::Todo {
+                repository: &repository,
+                record: &open,
+            },
+            ImportSnapshot::Todo {
+                repository: &repository,
+                record: &completed,
+            },
+        ];
+        let changes = vec![
+            ImportChange {
+                repository: &repository,
+                domain: LinkDomain::Todo,
+                record_id: "t1",
+                revision: Revision::FIRST,
+                action: &create,
+                actor: "legacy-agent",
+                occurred_at: at(0),
+            },
+            ImportChange {
+                repository: &repository,
+                domain: LinkDomain::Todo,
+                record_id: "t1",
+                revision: Revision::new(2).expect("valid revision"),
+                action: &complete,
+                actor: "legacy-agent",
+                occurred_at: at(1),
+            },
+        ];
+
+        let summary = store
+            .import(snapshots.clone(), changes.clone())
+            .expect("import succeeds");
+        assert_eq!(summary.repositories, 1);
+        assert_eq!(summary.snapshots, 2);
+        assert_eq!(summary.changes, 2);
+
+        let current = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .expect("todo exists");
+        assert_eq!(current.revision.get(), 2);
+        assert_eq!(current.meta.status, Status::Completed);
+
+        let rows: Vec<(String, String, String)> = store
+            .connection
+            .prepare("SELECT action, actor, occurred_at FROM changes ORDER BY change_id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rows[0].0, "create");
+        assert_eq!(rows[1].0, "complete");
+        assert_eq!(rows[0].1, "legacy-agent");
+        assert_eq!(rows[0].2, format_time(at(0)));
+
+        let again = store
+            .import(snapshots, changes)
+            .expect("repeat import succeeds");
+        assert_eq!(again.snapshots, 0);
+        assert_eq!(again.skipped_snapshots, 2);
+        assert_eq!(again.changes, 0);
+        assert_eq!(again.skipped_changes, 2);
     }
 }
