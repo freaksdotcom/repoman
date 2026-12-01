@@ -6,8 +6,8 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use repo_state_tools::domain::{
-    ChangeAction, ContextTopic, Link, LinkDomain, LinkId, Plan, RecordRef, RepositoryKey, Revision,
-    Status, Todo,
+    ChangeAction, ContextTopic, Link, LinkDomain, LinkId, LinkType, Plan, RecordRef, RepositoryKey,
+    Revision, Status, Todo,
 };
 
 use crate::error::ImportError;
@@ -157,6 +157,23 @@ pub struct ImportedChange {
 }
 
 impl ImportedArchive {
+    /// Number of distinct link IDs, including tombstones.
+    pub fn link_record_count(&self) -> usize {
+        self.links
+            .iter()
+            .map(|record| record.record.link_id.as_str())
+            .collect::<HashSet<_>>()
+            .len()
+    }
+
+    /// Number of current live links.
+    pub fn live_link_count(&self) -> usize {
+        self.links
+            .iter()
+            .filter(|record| record.current && record.record.status.is_live())
+            .count()
+    }
+
     /// Number of distinct todo records by repository.
     pub fn todo_record_count(&self) -> usize {
         self.todos
@@ -215,6 +232,14 @@ impl Domain {
             Self::Plan => "plan",
         }
     }
+
+    fn link_domain(self) -> LinkDomain {
+        match self {
+            Self::Todo => LinkDomain::Todo,
+            Self::Context => LinkDomain::Context,
+            Self::Plan => LinkDomain::Plan,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -224,13 +249,151 @@ struct RecordKey {
     record_id: String,
 }
 
-struct LatestRecord {
-    repository_key: String,
-    domain: Domain,
-    record_id: String,
-    updated_at: DateTime<Utc>,
-    links: Vec<LegacyLink>,
-    event: LegacyEvent,
+struct LinkState {
+    source: RecordRef,
+    target: RecordRef,
+    link_type: LinkType,
+    last_revision: Option<Revision>,
+    first_seen: DateTime<Utc>,
+    live: bool,
+    last_legacy: LegacyLink,
+}
+
+struct LinkHistory {
+    snapshots: Vec<ImportedRecord<Link>>,
+    latest: HashMap<LinkId, usize>,
+}
+
+impl LinkHistory {
+    fn new() -> Self {
+        Self {
+            snapshots: Vec::new(),
+            latest: HashMap::new(),
+        }
+    }
+
+    fn record_snapshot(
+        &mut self,
+        states: &mut HashMap<LinkId, LinkState>,
+        key: &RecordKey,
+        event: &LegacyEvent,
+        occurred_at: DateTime<Utc>,
+        legacy_links: &[LegacyLink],
+        include_original: bool,
+    ) -> Result<(), ImportError> {
+        let source = RecordRef::new(key.domain.link_domain(), key.record_id.clone());
+        let repository_key = RepositoryKey::new(key.repository_key.clone());
+        let mut current: HashMap<LinkId, (LegacyLink, RecordRef, LinkType)> = HashMap::new();
+        for legacy in legacy_links {
+            let target_domain = mapping::link_domain(&legacy.target.kind, &event.id)?;
+            let link_type = mapping::link_type(&legacy.link_type, &event.id)?;
+            let target = RecordRef::new(target_domain, legacy.target.id.clone());
+            let link_id = LinkId::derive(&repository_key, &source, &target, link_type);
+            current
+                .entry(link_id)
+                .or_insert_with(|| (legacy.clone(), target, link_type));
+        }
+
+        let added: Vec<(LinkId, (LegacyLink, RecordRef, LinkType))> = current
+            .iter()
+            .filter(|(link_id, _)| states.get(*link_id).is_none_or(|state| !state.live))
+            .map(|(link_id, value)| (link_id.clone(), value.clone()))
+            .collect();
+        for (link_id, (legacy, target, link_type)) in added {
+            let (original, link) = {
+                let state = states.entry(link_id.clone()).or_insert_with(|| LinkState {
+                    source: source.clone(),
+                    target: target.clone(),
+                    link_type,
+                    last_revision: None,
+                    first_seen: occurred_at,
+                    live: false,
+                    last_legacy: legacy.clone(),
+                });
+                let revision = next_link_revision(state.last_revision, &event.id)?;
+                state.last_revision = Some(revision);
+                state.live = true;
+                state.last_legacy = legacy.clone();
+                let original = make_original(event, &legacy, include_original);
+                let link = Link {
+                    link_id: link_id.clone(),
+                    revision,
+                    status: Status::Active,
+                    source: state.source.clone(),
+                    target: state.target.clone(),
+                    link_type: state.link_type,
+                    created_at: state.first_seen,
+                    updated_at: occurred_at,
+                    started_at: Some(state.first_seen),
+                    completed_at: None,
+                };
+                (original, link)
+            };
+            self.push_link(&key.repository_key, original, link);
+        }
+
+        let removed: Vec<LinkId> = states
+            .iter()
+            .filter(|(link_id, state)| state.live && !current.contains_key(*link_id))
+            .map(|(link_id, _)| link_id.clone())
+            .collect();
+        for link_id in removed {
+            let (original, link) = {
+                let state = states.get_mut(&link_id).expect("link state exists");
+                let revision = next_link_revision(state.last_revision, &event.id)?;
+                state.last_revision = Some(revision);
+                state.live = false;
+                let original = make_original(event, &state.last_legacy, include_original);
+                let link = Link {
+                    link_id: link_id.clone(),
+                    revision,
+                    status: Status::Removed,
+                    source: state.source.clone(),
+                    target: state.target.clone(),
+                    link_type: state.link_type,
+                    created_at: state.first_seen,
+                    updated_at: occurred_at,
+                    started_at: Some(state.first_seen),
+                    completed_at: Some(occurred_at),
+                };
+                (original, link)
+            };
+            self.push_link(&key.repository_key, original, link);
+        }
+        Ok(())
+    }
+
+    fn push_link(&mut self, repository_key: &str, original: Option<OriginalRecord>, link: Link) {
+        let index = self.snapshots.len();
+        self.latest.insert(link.link_id.clone(), index);
+        self.snapshots.push(ImportedRecord {
+            repository_key: repository_key.to_owned(),
+            current: false,
+            original,
+            record: link,
+        });
+    }
+
+    fn finish(&mut self) -> Vec<ImportedRecord<Link>> {
+        for index in self.latest.values() {
+            if let Some(record) = self.snapshots.get_mut(*index) {
+                record.current = true;
+            }
+        }
+        let mut snapshots = std::mem::take(&mut self.snapshots);
+        snapshots.sort_by(|left, right| {
+            left.repository_key
+                .cmp(&right.repository_key)
+                .then_with(|| {
+                    left.record
+                        .link_id
+                        .as_str()
+                        .cmp(right.record.link_id.as_str())
+                })
+                .then_with(|| left.record.revision.get().cmp(&right.record.revision.get()))
+        });
+        snapshots
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -374,12 +537,13 @@ fn build_archive(
     let mut todos = Vec::new();
     let mut plans = Vec::new();
     let mut contexts = Vec::new();
-    let mut latest: HashMap<RecordKey, LatestRecord> = HashMap::new();
+    let mut link_history = LinkHistory::new();
     let mut changes = Vec::new();
 
     for (key, mut events) in groups {
         events.sort_by_key(event_order);
         let total = events.len();
+        let mut link_states = HashMap::new();
         for (index, event) in events.iter().enumerate() {
             let revision = Revision::new((index + 1) as u32)
                 .ok_or_else(|| ImportError::invalid(&event.id, "revision overflow"))?;
@@ -404,22 +568,9 @@ fn build_archive(
                     legacy_event_id: event.id.clone(),
                 });
             }
-            match key.domain {
+            let links = match key.domain {
                 Domain::Todo => {
                     let (todo, links) = mapping::map_todo(event, revision)?;
-                    if selection.link && index + 1 == total {
-                        latest.insert(
-                            key.clone(),
-                            LatestRecord {
-                                repository_key: key.repository_key.clone(),
-                                domain: key.domain,
-                                record_id: key.record_id.clone(),
-                                updated_at: todo.meta.updated_at,
-                                links,
-                                event: event.clone(),
-                            },
-                        );
-                    }
                     if selection.todo {
                         todos.push(ImportedRecord {
                             repository_key: key.repository_key.clone(),
@@ -428,22 +579,10 @@ fn build_archive(
                             record: todo,
                         });
                     }
+                    links
                 }
                 Domain::Context => {
                     let (context, links) = mapping::map_context(event, revision)?;
-                    if selection.link && index + 1 == total {
-                        latest.insert(
-                            key.clone(),
-                            LatestRecord {
-                                repository_key: key.repository_key.clone(),
-                                domain: key.domain,
-                                record_id: key.record_id.clone(),
-                                updated_at: context.meta.updated_at,
-                                links,
-                                event: event.clone(),
-                            },
-                        );
-                    }
                     if selection.context {
                         contexts.push(ImportedRecord {
                             repository_key: key.repository_key.clone(),
@@ -452,22 +591,10 @@ fn build_archive(
                             record: context,
                         });
                     }
+                    links
                 }
                 Domain::Plan => {
                     let (plan, links) = mapping::map_plan(event, revision)?;
-                    if selection.link && index + 1 == total {
-                        latest.insert(
-                            key.clone(),
-                            LatestRecord {
-                                repository_key: key.repository_key.clone(),
-                                domain: key.domain,
-                                record_id: key.record_id.clone(),
-                                updated_at: plan.meta.updated_at,
-                                links,
-                                event: event.clone(),
-                            },
-                        );
-                    }
                     if selection.plan {
                         plans.push(ImportedRecord {
                             repository_key: key.repository_key.clone(),
@@ -476,64 +603,27 @@ fn build_archive(
                             record: plan,
                         });
                     }
+                    links
                 }
+            };
+            if selection.link {
+                link_history.record_snapshot(
+                    &mut link_states,
+                    &key,
+                    event,
+                    occurred_at,
+                    &links,
+                    options.include_original,
+                )?;
             }
         }
     }
 
-    let mut links = Vec::new();
-    let mut seen = HashSet::new();
-    for latest in latest.values() {
-        let source_domain = match latest.domain {
-            Domain::Todo => LinkDomain::Todo,
-            Domain::Context => LinkDomain::Context,
-            Domain::Plan => LinkDomain::Plan,
-        };
-        let source = RecordRef::new(source_domain, latest.record_id.clone());
-        let repository_key = RepositoryKey::new(latest.repository_key.clone());
-        for legacy in &latest.links {
-            let target_domain = mapping::link_domain(&legacy.target.kind, &latest.event.id)?;
-            let link_type = mapping::link_type(&legacy.link_type, &latest.event.id)?;
-            let target = RecordRef::new(target_domain, legacy.target.id.clone());
-            let link_id = LinkId::derive(&repository_key, &source, &target, link_type);
-            if !seen.insert(link_id.clone()) {
-                continue;
-            }
-            let at = latest.updated_at;
-            links.push(ImportedRecord {
-                repository_key: latest.repository_key.clone(),
-                current: true,
-                original: if options.include_original {
-                    let body = serde_json::to_value(legacy).unwrap_or(serde_json::Value::Null);
-                    Some(OriginalRecord::from_event(&latest.event, body))
-                } else {
-                    None
-                },
-                record: Link {
-                    link_id,
-                    revision: Revision::FIRST,
-                    status: Status::Active,
-                    source: source.clone(),
-                    target,
-                    link_type,
-                    created_at: at,
-                    updated_at: at,
-                    started_at: Some(at),
-                    completed_at: None,
-                },
-            });
-        }
-    }
-    links.sort_by(|left, right| {
-        left.repository_key
-            .cmp(&right.repository_key)
-            .then_with(|| {
-                left.record
-                    .link_id
-                    .as_str()
-                    .cmp(right.record.link_id.as_str())
-            })
-    });
+    let links = if selection.link {
+        link_history.finish()
+    } else {
+        Vec::new()
+    };
 
     changes.sort_by(|left, right| {
         left.occurred_at
@@ -576,6 +666,27 @@ fn selected_domain(domain: Domain, selection: Selection) -> bool {
         Domain::Context => selection.context,
         Domain::Plan => selection.plan,
     }
+}
+
+fn next_link_revision(last: Option<Revision>, event_id: &str) -> Result<Revision, ImportError> {
+    match last {
+        Some(previous) => previous
+            .checked_next()
+            .ok_or_else(|| ImportError::invalid(event_id, "link revision overflow")),
+        None => Ok(Revision::FIRST),
+    }
+}
+
+fn make_original(
+    event: &LegacyEvent,
+    legacy: &LegacyLink,
+    include: bool,
+) -> Option<OriginalRecord> {
+    if !include {
+        return None;
+    }
+    let body = serde_json::to_value(legacy).unwrap_or(serde_json::Value::Null);
+    Some(OriginalRecord::from_event(event, body))
 }
 
 fn record_id(event: &LegacyEvent) -> Result<String, ImportError> {
@@ -810,14 +921,20 @@ mod tests {
         assert_eq!(step.meta.status, Status::Completed);
 
         assert_eq!(archive.links.len(), 1);
+        assert!(archive.links[0].current);
         let link = &archive.links[0].record;
+        assert_eq!(link.status, Status::Active);
+        assert_eq!(link.revision, Revision::FIRST);
         assert_eq!(link.source.domain, LinkDomain::Plan);
         assert_eq!(link.target.domain, LinkDomain::Context);
+        assert_eq!(archive.link_record_count(), 1);
+        assert_eq!(archive.live_link_count(), 1);
         let index = LinkIndex::new(
             archive
                 .links
                 .iter()
                 .filter(|record| record.repository_key == "repo1")
+                .filter(|record| record.current && record.record.status.is_live())
                 .map(|record| record.record.clone()),
         );
         let plan_ref = RecordRef::new(LinkDomain::Plan, "p1");
@@ -828,6 +945,80 @@ mod tests {
         assert_eq!(archive.changes[0].action, ChangeAction::Create);
         assert_eq!(archive.changes[0].domain, "context");
         assert_eq!(archive.changes[1].domain, "plan");
+    }
+
+    #[test]
+    fn reconstructs_link_history() {
+        let connection = setup();
+        let first = serde_json::json!({
+            "id": "p1",
+            "title": "Plan",
+            "objective": "Ship it",
+            "status": "active",
+            "created_at": "2026-08-14T00:00:00Z",
+            "updated_at": "2026-08-14T00:00:00Z",
+            "started_at": "2026-08-14T00:00:00Z",
+            "links": [{"type": "references", "target": {"kind": "todo", "id": "t1"}}],
+            "steps": []
+        });
+        let second = serde_json::json!({
+            "id": "p1",
+            "title": "Plan",
+            "objective": "Ship it",
+            "status": "active",
+            "created_at": "2026-08-14T00:00:00Z",
+            "updated_at": "2026-08-14T01:00:00Z",
+            "started_at": "2026-08-14T00:00:00Z",
+            "links": [],
+            "steps": []
+        });
+        insert_event(
+            &connection,
+            "e1",
+            "plan.state",
+            "repo1",
+            "p1",
+            "2026-08-14T00:00:00Z",
+            "added",
+            &first,
+        );
+        insert_event(
+            &connection,
+            "e2",
+            "plan.state",
+            "repo1",
+            "p1",
+            "2026-08-14T01:00:00Z",
+            "edited",
+            &second,
+        );
+
+        let archive = read_connection(&connection, "test".to_owned(), all_options()).unwrap();
+        assert_eq!(archive.links.len(), 2);
+        assert_eq!(archive.link_record_count(), 1);
+        assert_eq!(archive.live_link_count(), 0);
+
+        let at_0 = DateTime::parse_from_rfc3339("2026-08-14T00:00:00Z")
+            .expect("valid timestamp")
+            .with_timezone(&Utc);
+        let at_1 = DateTime::parse_from_rfc3339("2026-08-14T01:00:00Z")
+            .expect("valid timestamp")
+            .with_timezone(&Utc);
+        let live = &archive.links[0];
+        assert!(!live.current);
+        assert_eq!(live.record.status, Status::Active);
+        assert_eq!(live.record.revision, Revision::FIRST);
+        assert_eq!(live.record.created_at, at_0);
+        assert_eq!(live.record.updated_at, at_0);
+        assert_eq!(live.record.completed_at, None);
+
+        let removed = &archive.links[1];
+        assert!(removed.current);
+        assert_eq!(removed.record.status, Status::Removed);
+        assert_eq!(removed.record.revision.get(), 2);
+        assert_eq!(removed.record.created_at, at_0);
+        assert_eq!(removed.record.updated_at, at_1);
+        assert_eq!(removed.record.completed_at, Some(at_1));
     }
 
     #[test]

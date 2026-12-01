@@ -134,7 +134,13 @@ fn print_summary(archive: &ImportedArchive, selection: Selection) -> Result<(), 
         archive.contexts.len(),
         archive.context_record_count()
     )?;
-    writeln!(stdout, "links: {}", archive.links.len())?;
+    writeln!(
+        stdout,
+        "links: {} snapshots, {} distinct, {} live",
+        archive.links.len(),
+        archive.link_record_count(),
+        archive.live_link_count()
+    )?;
     Ok(())
 }
 
