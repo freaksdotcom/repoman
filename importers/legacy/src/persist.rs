@@ -113,9 +113,9 @@ mod tests {
     use super::*;
     use chrono::{DateTime, Utc};
     use repo_state_tools::domain::{
-        ChangeAction, Link, LinkDomain, LinkId, LinkType, PlanId, RecordRef, RecordStore, Status,
-        Todo, TodoId,
+        ChangeAction, Link, LinkDomain, LinkId, LinkType, PlanId, RecordRef, Status, Todo, TodoId,
     };
+    use repo_state_tools::store::RecordStore;
 
     use crate::archive::{ImportedChange, ImportedRecord};
 

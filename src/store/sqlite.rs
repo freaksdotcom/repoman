@@ -13,10 +13,11 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
 use super::import::{ImportChange, ImportSnapshot, ImportSummary};
+use super::{RecordFilter, RecordStore, SearchHit};
 use crate::domain::{
     ChangeAction, ContextSection, ContextTopic, Link, LinkDomain, LinkId, LinkType, Plan, PlanId,
-    PlanMode, PlanStep, RecordFilter, RecordMeta, RecordRef, RecordStore, RepositoryKey, Revision,
-    SearchHit, Status, Todo, TodoId, TopicId,
+    PlanMode, PlanStep, RecordMeta, RecordRef, RepositoryKey, Revision, Status, Todo, TodoId,
+    TopicId,
 };
 
 /// Errors from the native SQLite store.

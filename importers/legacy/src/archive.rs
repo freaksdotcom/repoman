@@ -721,8 +721,9 @@ fn event_order(event: &LegacyEvent) -> (String, String, i64, String) {
 mod tests {
     use super::*;
     use repo_state_tools::domain::{
-        ChangeAction, LinkIndex, LinkLookup, RecordFilter, RecordStore, RecordTags, StepId, TodoId,
+        ChangeAction, LinkIndex, LinkLookup, RecordTags, StepId, TodoId,
     };
+    use repo_state_tools::store::{RecordFilter, RecordStore};
 
     fn setup() -> Connection {
         let connection = Connection::open_in_memory().unwrap();

@@ -1,3 +1,5 @@
+//! Public read, list, search, and save interface for record stores.
+
 use crate::domain::{
     ContextTopic, Link, LinkDomain, Plan, PlanId, RecordInfo, RecordRef, RecordTags, RepositoryKey,
     Revision, Status, Todo, TodoId, TopicId,
