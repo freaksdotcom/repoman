@@ -26,11 +26,6 @@ pub struct RecordMeta<Id> {
 }
 
 impl<Id> RecordMeta<Id> {
-    /// Returns true when the record is not a tombstone.
-    pub fn is_live(&self) -> bool {
-        self.status.is_live()
-    }
-
     /// Marks the record removed at `at`.
     ///
     /// Removal is terminal for the record version: it sets the shared status to
@@ -101,6 +96,33 @@ pub trait RecordTags {
     /// Returns the record's tags.
     fn tags(&self) -> &[String];
 }
+
+/// Lifecycle predicates shared by item records.
+pub trait RecordLifecycle: RecordInfo {
+    /// Returns true when the record is not a tombstone.
+    fn is_live(&self) -> bool {
+        self.status().is_live()
+    }
+
+    /// Returns true when the record is a tombstone.
+    fn is_removed(&self) -> bool {
+        !self.is_live()
+    }
+
+    /// Returns true when the record is a tombstone.
+    ///
+    /// Alias for [`RecordLifecycle::is_removed`].
+    fn is_deleted(&self) -> bool {
+        self.is_removed()
+    }
+
+    /// Returns true when the record has reached `completed`.
+    fn is_completed(&self) -> bool {
+        self.status() == Status::Completed
+    }
+}
+
+impl<T: RecordInfo> RecordLifecycle for T {}
 
 impl<Id> RecordTimestamps for RecordMeta<Id> {
     fn created_at(&self) -> DateTime<Utc> {
@@ -179,6 +201,7 @@ mod tests {
         assert_eq!(*meta.id(), "id");
         assert_eq!(meta.title().as_ref(), "title");
         assert_eq!(meta.status(), Status::Open);
+        assert!(meta.is_live());
         assert_eq!(meta.created_at(), at);
         assert_eq!(meta.updated_at(), at);
         assert_eq!(meta.started_at(), None);

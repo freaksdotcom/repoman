@@ -510,6 +510,9 @@ Todos, context topics, plans, and plan steps share one metadata value:
 four timestamp fields. `title()` returns `Cow<'_, str>`: stored titles borrow,
 and derived titles own their value.
 
+`RecordLifecycle` is implemented for every `RecordInfo` type and exposes
+`is_live`, `is_removed`, `is_deleted`, and `is_completed`.
+
 `RecordRevision` exposes the snapshot revision for versioned records. Plan steps
 share their plan's revision and do not implement it.
 

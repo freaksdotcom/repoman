@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::impl_record_access;
-use crate::domain::{RecordMeta, RecordRevision, RecordTags, Revision, Status, TodoId};
+use crate::domain::{RecordMeta, RecordRevision, RecordTags, Revision, TodoId};
 
 /// One full revision of a todo record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,27 +19,6 @@ pub struct Todo {
     pub blocking_reason: Option<String>,
     pub review_after: Option<DateTime<Utc>>,
     pub tags: Vec<String>,
-}
-
-impl Todo {
-    /// Returns true when this snapshot is a deletion tombstone.
-    pub fn is_deleted(&self) -> bool {
-        self.meta.status == Status::Removed
-    }
-
-    /// Returns true when this snapshot is not a deletion tombstone.
-    pub fn is_live(&self) -> bool {
-        self.meta.is_live()
-    }
-
-    /// Marks this snapshot deleted at `at`.
-    ///
-    /// Deletion is terminal for the record version: it sets the status to
-    /// `removed`, records `at` as the completed time, and bumps `updated_at`.
-    /// Callers append the marked snapshot as the next revision.
-    pub fn mark_deleted(&mut self, at: DateTime<Utc>) {
-        self.meta.mark_removed(at);
-    }
 }
 
 impl_record_access!(Todo, TodoId);
@@ -60,7 +39,8 @@ impl RecordTags for Todo {
 mod tests {
     use super::*;
     use crate::domain::{
-        RecordInfo, RecordRevision, RecordTags, RecordTimestamps, Revision, TodoId,
+        RecordInfo, RecordLifecycle, RecordRevision, RecordTags, RecordTimestamps, Revision,
+        Status, TodoId,
     };
     use chrono::{DateTime, Utc};
 
@@ -88,10 +68,10 @@ mod tests {
     }
 
     #[test]
-    fn deleting_sets_status_and_completed_time() {
+    fn marking_removed_sets_status_and_completed_time() {
         let mut todo = open_todo();
         let at = DateTime::<Utc>::from_timestamp(5, 0).expect("valid timestamp");
-        todo.mark_deleted(at);
+        todo.meta.mark_removed(at);
         assert!(todo.is_deleted());
         assert!(!todo.is_live());
         assert_eq!(todo.meta.status, Status::Removed);

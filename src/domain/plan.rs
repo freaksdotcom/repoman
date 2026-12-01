@@ -33,13 +33,6 @@ pub struct PlanStep {
     pub verification: Option<String>,
 }
 
-impl PlanStep {
-    /// Returns true when the step is completed.
-    pub const fn is_complete(&self) -> bool {
-        matches!(self.meta.status, Status::Completed)
-    }
-}
-
 impl_record_access!(PlanStep, StepId);
 
 /// One full revision of a plan record, including its complete ordered step list.
@@ -61,11 +54,6 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Returns true when this snapshot is not a tombstone.
-    pub fn is_live(&self) -> bool {
-        self.meta.is_live()
-    }
-
     /// Returns true when every non-removed step is completed.
     ///
     /// Completing a plan requires this to hold.

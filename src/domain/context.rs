@@ -79,13 +79,6 @@ pub struct ContextTopic {
     pub tags: Vec<String>,
 }
 
-impl ContextTopic {
-    /// Returns true when this snapshot is not a tombstone.
-    pub fn is_live(&self) -> bool {
-        self.meta.is_live()
-    }
-}
-
 impl_record_access!(ContextTopic, TopicId);
 
 impl RecordRevision for ContextTopic {
@@ -103,7 +96,7 @@ impl RecordTags for ContextTopic {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{RecordRevision, RecordTags, Revision, Status, TopicId};
+    use crate::domain::{RecordLifecycle, RecordRevision, RecordTags, Revision, Status, TopicId};
     use chrono::{DateTime, Utc};
 
     #[test]

@@ -167,13 +167,6 @@ pub struct Link {
     pub completed_at: Option<DateTime<Utc>>,
 }
 
-impl Link {
-    /// Returns true when this snapshot is not a tombstone.
-    pub fn is_live(&self) -> bool {
-        self.status.is_live()
-    }
-}
-
 impl RecordInfo for Link {
     type Id = LinkId;
 

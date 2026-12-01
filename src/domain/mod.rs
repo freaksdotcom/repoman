@@ -22,7 +22,9 @@ pub use error::{StateError, StateErrorCode};
 pub use id::{PlanId, RepositoryId, RepositoryKey, Revision, SectionId, StepId, TodoId, TopicId};
 pub use link::{Link, LinkDomain, LinkId, LinkType, RecordRef};
 pub(crate) use meta::impl_record_access;
-pub use meta::{RecordInfo, RecordMeta, RecordRevision, RecordTags, RecordTimestamps};
+pub use meta::{
+    RecordInfo, RecordLifecycle, RecordMeta, RecordRevision, RecordTags, RecordTimestamps,
+};
 pub use plan::{Plan, PlanMode, PlanStep};
 pub use repository::Repository;
 pub use status::Status;
