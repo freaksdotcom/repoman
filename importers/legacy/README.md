@@ -16,4 +16,10 @@ Current scope:
 - All todo, plan, and context snapshots with per-record revisions.
 - Plan steps and nested context sections.
 - Current links from the latest snapshot of each record. Historical link revisions are not reconstructed.
-- No `changes` or actor rows are imported.
+- A per-event change feed with normalized action, legacy actor text,
+  `occurred_at`, and chronological `change_id`.
+- Legacy actions map to `ChangeAction`; unmapped actions keep their original
+  text in `ChangeAction::Legacy`.
+- Legacy actor values are stored as text on change rows, not as validated
+  `Actor` values.
+- Link change rows are not created because link history is not reconstructed.

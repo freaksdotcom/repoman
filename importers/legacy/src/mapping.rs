@@ -2,8 +2,8 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use repo_state_tools::domain::{
-    ContextTopic, LinkDomain, LinkType, Plan, PlanId, PlanMode, PlanStep, Revision, Status, StepId,
-    Todo, TodoId, TopicId,
+    ChangeAction, ContextTopic, LinkDomain, LinkType, Plan, PlanId, PlanMode, PlanStep, Revision,
+    Status, StepId, Todo, TodoId, TopicId,
 };
 
 use crate::archive::LegacyEvent;
@@ -211,6 +211,36 @@ pub fn map_plan(
     Ok((plan, body.links))
 }
 
+/// Maps a legacy action name to a change action.
+pub fn change_action(value: Option<&str>) -> ChangeAction {
+    let Some(value) = value else {
+        return ChangeAction::Import;
+    };
+    match value {
+        "add" | "created" | "added" => ChangeAction::Create,
+        "updated" | "edited" => ChangeAction::Edit,
+        "claimed" => ChangeAction::Claim,
+        "started" | "resumed" => ChangeAction::Start,
+        "blocked" | "deferred" | "waiting" => ChangeAction::Block,
+        "completed" => ChangeAction::Complete,
+        "reopened" => ChangeAction::Reopen,
+        "cancelled" => ChangeAction::Cancel,
+        "removed" => ChangeAction::Remove,
+        "restored" => ChangeAction::Restore,
+        "step-added" => ChangeAction::AddStep,
+        "step-started" => ChangeAction::StartStep,
+        "step-completed" => ChangeAction::CompleteStep,
+        "step-removed" => ChangeAction::RemoveStep,
+        "step-reordered" => ChangeAction::ReorderStep,
+        "step-skipped" => ChangeAction::SkipStep,
+        "link-added" => ChangeAction::AddLink,
+        "link-removed" => ChangeAction::RemoveLink,
+        "tag-added" => ChangeAction::AddTag,
+        "tag-removed" => ChangeAction::RemoveTag,
+        other => ChangeAction::Legacy(other.to_owned()),
+    }
+}
+
 /// Maps a legacy link target kind to a link domain.
 pub fn link_domain(kind: &str, event_id: &str) -> Result<LinkDomain, ImportError> {
     match kind {
@@ -273,7 +303,7 @@ fn map_steps(
     Ok(mapped_steps)
 }
 
-fn parse_time(value: &str, event_id: &str) -> Result<DateTime<Utc>, ImportError> {
+pub(crate) fn parse_time(value: &str, event_id: &str) -> Result<DateTime<Utc>, ImportError> {
     DateTime::parse_from_rfc3339(value)
         .map(|value| value.with_timezone(&Utc))
         .map_err(|error| {

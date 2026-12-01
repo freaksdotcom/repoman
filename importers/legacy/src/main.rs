@@ -5,6 +5,8 @@ mod markdown;
 
 use std::path::PathBuf;
 
+use clap::Parser;
+
 use crate::archive::ImportedArchive;
 use crate::error::ImportError;
 
@@ -16,11 +18,7 @@ fn main() {
 }
 
 fn run() -> Result<(), ImportError> {
-    let options = Options::parse(std::env::args().skip(1))?;
-    if options.help {
-        print_usage();
-        return Ok(());
-    }
+    let options = Options::parse();
     let source = options.source.unwrap_or_else(default_source);
     let archive = archive::read_path(&source)?;
     if options.json {
@@ -31,42 +29,16 @@ fn run() -> Result<(), ImportError> {
     Ok(())
 }
 
+/// Reads a legacy MemPalace logstream into repository-state domain objects.
+#[derive(Debug, Parser)]
+#[command(name = "legacy-importer", version)]
 struct Options {
+    /// Palace directory containing logstream.sqlite3, or a direct database file.
+    #[arg(long, value_name = "PATH")]
     source: Option<PathBuf>,
+    /// Print the imported objects as JSON.
+    #[arg(long)]
     json: bool,
-    help: bool,
-}
-
-impl Options {
-    fn parse<I>(mut args: I) -> Result<Self, ImportError>
-    where
-        I: Iterator<Item = String>,
-    {
-        let mut options = Self {
-            source: None,
-            json: false,
-            help: false,
-        };
-        while let Some(arg) = args.next() {
-            match arg.as_str() {
-                "--source" => {
-                    let value = args
-                        .next()
-                        .ok_or_else(|| ImportError::invalid("cli", "--source requires a path"))?;
-                    options.source = Some(PathBuf::from(value));
-                }
-                "--json" => options.json = true,
-                "--help" | "-h" => options.help = true,
-                other => {
-                    return Err(ImportError::invalid(
-                        "cli",
-                        format!("unknown argument {other:?}"),
-                    ));
-                }
-            }
-        }
-        Ok(options)
-    }
 }
 
 fn default_source() -> PathBuf {
@@ -85,6 +57,7 @@ fn print_summary(archive: &ImportedArchive) {
         archive.other_events
     );
     println!("repositories: {}", archive.repositories.len());
+    println!("changes: {}", archive.changes.len());
     println!(
         "todos: {} snapshots, {} records",
         archive.todos.len(),
@@ -101,9 +74,4 @@ fn print_summary(archive: &ImportedArchive) {
         archive.context_record_count()
     );
     println!("links: {}", archive.links.len());
-}
-
-fn print_usage() {
-    println!("usage: legacy-importer [--source PATH] [--json]");
-    println!("PATH may be a palace directory containing logstream.sqlite3 or a database file.");
 }

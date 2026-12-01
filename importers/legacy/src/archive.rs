@@ -6,7 +6,8 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use repo_state_tools::domain::{
-    ContextTopic, Link, LinkDomain, LinkId, Plan, RecordRef, RepositoryKey, Revision, Status, Todo,
+    ChangeAction, ContextTopic, Link, LinkDomain, LinkId, Plan, RecordRef, RepositoryKey, Revision,
+    Status, Todo,
 };
 
 use crate::error::ImportError;
@@ -19,6 +20,7 @@ pub struct LegacyEvent {
     pub event_type: String,
     pub stream: String,
     pub correlation_id: Option<String>,
+    pub from_agent: String,
     pub metadata_json: String,
     pub created_at: String,
     pub hlc: Option<String>,
@@ -44,10 +46,25 @@ pub struct ImportedArchive {
     pub context_events: usize,
     pub other_events: usize,
     pub repositories: Vec<String>,
+    pub changes: Vec<ImportedChange>,
     pub todos: Vec<ImportedRecord<Todo>>,
     pub plans: Vec<ImportedRecord<Plan>>,
     pub contexts: Vec<ImportedRecord<ContextTopic>>,
     pub links: Vec<ImportedRecord<Link>>,
+}
+
+/// One row of the in-memory change feed.
+#[derive(Debug, Serialize)]
+pub struct ImportedChange {
+    pub change_id: u64,
+    pub repository_key: String,
+    pub domain: String,
+    pub record_id: String,
+    pub record_revision: u32,
+    pub action: ChangeAction,
+    pub actor: String,
+    pub occurred_at: DateTime<Utc>,
+    pub legacy_event_id: String,
 }
 
 impl ImportedArchive {
@@ -101,6 +118,16 @@ enum Domain {
     Plan,
 }
 
+impl Domain {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Context => "context",
+            Self::Plan => "plan",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 struct RecordKey {
     repository_key: String,
@@ -120,6 +147,8 @@ struct LatestRecord {
 #[derive(Debug, Deserialize)]
 struct EventMetadata {
     repository_key: String,
+    #[serde(default)]
+    action: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -182,7 +211,7 @@ pub fn read_connection(
 
 fn read_events(connection: &Connection) -> Result<Vec<LegacyEvent>, ImportError> {
     let mut statement = connection.prepare(
-        "SELECT id, type, stream, correlation_id, metadata_json, created_at, hlc, origin_replica, origin_seq, body FROM events",
+        "SELECT id, type, stream, correlation_id, from_agent, metadata_json, created_at, hlc, origin_replica, origin_seq, body FROM events",
     )?;
     let rows = statement.query_map([], |row| {
         Ok(LegacyEvent {
@@ -190,12 +219,13 @@ fn read_events(connection: &Connection) -> Result<Vec<LegacyEvent>, ImportError>
             event_type: row.get(1)?,
             stream: row.get(2)?,
             correlation_id: row.get(3)?,
-            metadata_json: row.get(4)?,
-            created_at: row.get(5)?,
-            hlc: row.get(6)?,
-            origin_replica: row.get(7)?,
-            origin_seq: row.get(8)?,
-            body: row.get(9)?,
+            from_agent: row.get(4)?,
+            metadata_json: row.get(5)?,
+            created_at: row.get(6)?,
+            hlc: row.get(7)?,
+            origin_replica: row.get(8)?,
+            origin_seq: row.get(9)?,
+            body: row.get(10)?,
         })
     })?;
     let mut events = Vec::new();
@@ -250,6 +280,7 @@ fn build_archive(events: Vec<LegacyEvent>, source: String) -> Result<ImportedArc
     let mut plans = Vec::new();
     let mut contexts = Vec::new();
     let mut latest: HashMap<RecordKey, LatestRecord> = HashMap::new();
+    let mut changes = Vec::new();
 
     for (key, mut events) in groups {
         events.sort_by_key(event_order);
@@ -257,6 +288,19 @@ fn build_archive(events: Vec<LegacyEvent>, source: String) -> Result<ImportedArc
         for (index, event) in events.iter().enumerate() {
             let revision = Revision::new((index + 1) as u32)
                 .ok_or_else(|| ImportError::invalid(&event.id, "revision overflow"))?;
+            let metadata: EventMetadata = serde_json::from_str(&event.metadata_json)?;
+            let occurred_at = mapping::parse_time(&event.created_at, &event.id)?;
+            changes.push(ImportedChange {
+                change_id: 0,
+                repository_key: key.repository_key.clone(),
+                domain: key.domain.as_str().to_owned(),
+                record_id: key.record_id.clone(),
+                record_revision: revision.get(),
+                action: mapping::change_action(metadata.action.as_deref()),
+                actor: event.from_agent.clone(),
+                occurred_at,
+                legacy_event_id: event.id.clone(),
+            });
             match key.domain {
                 Domain::Todo => {
                     let (todo, links) = mapping::map_todo(event, revision)?;
@@ -369,6 +413,15 @@ fn build_archive(events: Vec<LegacyEvent>, source: String) -> Result<ImportedArc
             })
     });
 
+    changes.sort_by(|left, right| {
+        left.occurred_at
+            .cmp(&right.occurred_at)
+            .then_with(|| left.legacy_event_id.cmp(&right.legacy_event_id))
+    });
+    for (index, change) in changes.iter_mut().enumerate() {
+        change.change_id = (index + 1) as u64;
+    }
+
     Ok(ImportedArchive {
         source,
         event_count: todo_events + plan_events + context_events + other_events,
@@ -377,6 +430,7 @@ fn build_archive(events: Vec<LegacyEvent>, source: String) -> Result<ImportedArc
         context_events,
         other_events,
         repositories: repositories.into_iter().collect(),
+        changes,
         todos,
         plans,
         contexts,
@@ -424,7 +478,7 @@ fn event_order(event: &LegacyEvent) -> (String, String, i64, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use repo_state_tools::domain::{RecordTags, StepId};
+    use repo_state_tools::domain::{ChangeAction, RecordTags, StepId};
 
     fn setup() -> Connection {
         let connection = Connection::open_in_memory().unwrap();
@@ -448,6 +502,7 @@ mod tests {
         connection
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn insert_event(
         connection: &Connection,
         id: &str,
@@ -455,6 +510,7 @@ mod tests {
         repository_key: &str,
         record_id: &str,
         created_at: &str,
+        action: &str,
         body: &serde_json::Value,
     ) {
         let stream = format!(
@@ -472,7 +528,8 @@ mod tests {
                     stream,
                     record_id,
                     "agent",
-                    serde_json::json!({ "repository_key": repository_key }).to_string(),
+                    serde_json::json!({ "repository_key": repository_key, "action": action })
+                        .to_string(),
                     created_at,
                     created_at,
                     "rep",
@@ -510,6 +567,7 @@ mod tests {
             "repo1",
             "t1",
             "2026-08-14T00:00:00Z",
+            "add",
             &body,
         );
 
@@ -522,6 +580,12 @@ mod tests {
         assert_eq!(todo.meta.status, Status::Open);
         assert_eq!(todo.revision.get(), 1);
         assert_eq!(todo.tags(), ["a"]);
+        assert_eq!(archive.changes.len(), 1);
+        let change = &archive.changes[0];
+        assert_eq!(change.action, ChangeAction::Create);
+        assert_eq!(change.actor, "agent");
+        assert_eq!(change.record_revision, 1);
+        assert_eq!(change.legacy_event_id, "e1");
     }
 
     #[test]
@@ -544,6 +608,7 @@ mod tests {
             "repo1",
             "c1",
             "2026-08-14T00:00:00Z",
+            "created",
             &context_body,
         );
 
@@ -583,6 +648,7 @@ mod tests {
             "repo1",
             "p1",
             "2026-08-14T01:00:00Z",
+            "added",
             &plan_body,
         );
 
@@ -609,5 +675,9 @@ mod tests {
         let link = &archive.links[0].record;
         assert_eq!(link.source.domain, LinkDomain::Plan);
         assert_eq!(link.target.domain, LinkDomain::Context);
+        assert_eq!(archive.changes.len(), 2);
+        assert_eq!(archive.changes[0].action, ChangeAction::Create);
+        assert_eq!(archive.changes[0].domain, "context");
+        assert_eq!(archive.changes[1].domain, "plan");
     }
 }

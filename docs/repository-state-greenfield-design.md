@@ -170,6 +170,10 @@ CREATE TABLE changes (
     occurred_at TEXT NOT NULL
 );
 
+Change actions use the `ChangeAction` domain enum. Known actions serialize as
+their snake_case names; imported actions that do not map keep their original
+text in `Legacy`.
+
 CREATE TABLE requests (
     repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
     request_id TEXT NOT NULL,
