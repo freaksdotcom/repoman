@@ -29,6 +29,52 @@ pub struct RecordMeta<Id> {
 }
 
 impl<Id> RecordMeta<Id> {
+    /// Creates metadata for a first revision.
+    pub fn new(
+        id: Id,
+        title: impl Into<String>,
+        status: Status,
+        created_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            id,
+            title: title.into(),
+            status,
+            created_at,
+            updated_at: created_at,
+            started_at: None,
+            completed_at: None,
+        }
+    }
+
+    /// Sets the title.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.title = title.into();
+    }
+
+    /// Sets the status without validating the transition.
+    ///
+    /// The command layer checks [`Status::can_transition_to`] and manages the
+    /// lifecycle timestamps.
+    pub fn set_status(&mut self, status: Status) {
+        self.status = status;
+    }
+
+    /// Marks the record as edited at `at`.
+    pub fn touch(&mut self, at: DateTime<Utc>) {
+        self.updated_at = at;
+    }
+
+    /// Sets the start time.
+    pub fn set_started_at(&mut self, at: Option<DateTime<Utc>>) {
+        self.started_at = at;
+    }
+
+    /// Sets the completion time.
+    pub fn set_completed_at(&mut self, at: Option<DateTime<Utc>>) {
+        self.completed_at = at;
+    }
+
     /// Marks the record removed at `at`.
     ///
     /// Removal is terminal for the record version: it sets the shared status to
@@ -185,15 +231,7 @@ mod tests {
     #[test]
     fn metadata_exposes_identity_and_timestamps_through_traits() {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
-        let meta = RecordMeta {
-            id: "id",
-            title: "title".to_owned(),
-            status: Status::Open,
-            created_at: at,
-            updated_at: at,
-            started_at: None,
-            completed_at: None,
-        };
+        let meta = RecordMeta::new("id", "title", Status::Open, at);
         assert_eq!(*meta.id(), "id");
         assert_eq!(meta.title().as_ref(), "title");
         assert_eq!(meta.status(), Status::Open);
@@ -202,5 +240,35 @@ mod tests {
         assert_eq!(meta.updated_at(), at);
         assert_eq!(meta.started_at(), None);
         assert_eq!(meta.completed_at(), None);
+    }
+
+    #[test]
+    fn setters_update_metadata() {
+        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
+        let later = DateTime::<Utc>::from_timestamp(5, 0).expect("valid timestamp");
+        let mut meta = RecordMeta::new("id", "title", Status::Open, at);
+        meta.set_title("new title");
+        meta.set_status(Status::Active);
+        meta.touch(later);
+        meta.set_started_at(Some(later));
+        meta.set_completed_at(Some(later));
+
+        assert_eq!(meta.title().as_ref(), "new title");
+        assert_eq!(meta.status(), Status::Active);
+        assert_eq!(meta.updated_at(), later);
+        assert_eq!(meta.started_at(), Some(later));
+        assert_eq!(meta.completed_at(), Some(later));
+    }
+
+    #[test]
+    fn mark_removed_sets_terminal_metadata() {
+        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
+        let later = DateTime::<Utc>::from_timestamp(5, 0).expect("valid timestamp");
+        let mut meta = RecordMeta::new("id", "title", Status::Open, at);
+        meta.mark_removed(later);
+
+        assert_eq!(meta.status(), Status::Removed);
+        assert_eq!(meta.completed_at(), Some(later));
+        assert_eq!(meta.updated_at(), later);
     }
 }

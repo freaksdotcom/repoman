@@ -37,15 +37,7 @@ impl Todo {
     /// Creates an open todo at revision 1 with empty optional fields.
     pub fn new(id: TodoId, title: impl Into<String>, created_at: DateTime<Utc>) -> Self {
         Self {
-            meta: RecordMeta {
-                id,
-                title: title.into(),
-                status: Status::Open,
-                created_at,
-                updated_at: created_at,
-                started_at: None,
-                completed_at: None,
-            },
+            meta: RecordMeta::new(id, title, Status::Open, created_at),
             revision: Revision::FIRST,
             description: String::new(),
             owner: None,

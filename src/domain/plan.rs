@@ -47,15 +47,7 @@ impl PlanStep {
         created_at: DateTime<Utc>,
     ) -> Self {
         Self {
-            meta: RecordMeta {
-                id,
-                title: title.into(),
-                status: Status::Draft,
-                created_at,
-                updated_at: created_at,
-                started_at: None,
-                completed_at: None,
-            },
+            meta: RecordMeta::new(id, title, Status::Draft, created_at),
             description: description.into(),
             verification: None,
         }
@@ -134,15 +126,7 @@ impl Plan {
         created_at: DateTime<Utc>,
     ) -> Self {
         Self {
-            meta: RecordMeta {
-                id,
-                title: title.into(),
-                status: Status::Draft,
-                created_at,
-                updated_at: created_at,
-                started_at: None,
-                completed_at: None,
-            },
+            meta: RecordMeta::new(id, title, Status::Draft, created_at),
             revision: Revision::FIRST,
             description: description.into(),
             mode: PlanMode::Explicit,
