@@ -52,9 +52,10 @@ These fields are in the design document. The schema migration must include them
 before the importer is implemented.
 
 - `context_topic_snapshots.sections_json` is the canonical ordered section
-  list. The legacy importer parses `content` once into sections.
+  tree. The legacy importer parses `content` once into nested sections.
 - `context_topic_snapshots` gains `status` using the shared `Status` set.
-- `sections_json` objects add `level` alongside `id`, `heading`, and `body_md`.
+- `sections_json` objects nest `children` and carry `id`, `heading`, and
+  `body_md`.
 - `plan_snapshots` adds `mode`, `owner`, `blocking_reason`,
   `cancellation_reason`, and `verification`.
 - All snapshot record types use `created_at`, `updated_at`, `started_at`, and
@@ -170,11 +171,11 @@ snapshots that have no legacy event.
 ### Phase 5: Context domain
 
 - Implement read, list, put, remove, restore, history, and migrate.
-- Store the ordered section list directly; the runtime type never parses a
+- Store the ordered section tree directly; the runtime type never parses a
   Markdown field to recover structure.
 - Map legacy `current` to `active` and legacy `removed` to `removed`.
 - The legacy importer parses Markdown once; the context domain only validates
-  section IDs, levels, and sizes.
+  section IDs, nesting, and sizes.
 - Derive the topic title from the first H1 or the topic ID. Derive the summary
   from the first non-heading paragraph, capped at 500 characters.
 - Test exact content round trips, code fences containing `#`, duplicate
@@ -343,7 +344,7 @@ current archive has no such record.
 | Legacy field | New field | Notes |
 | --- | --- | --- |
 | `id` | `topic_id` | Immutable |
-| `content` | `sections_json` | Parsed once at import into the canonical section list |
+| `content` | `sections_json` | Parsed once at import into the canonical section tree |
 | `status` | `status` | `current` to `active`; `removed` to `removed` and sets `completed_at` |
 | `tags` | `tags_json` | Preserve the normalized list |
 | `links` | Link snapshots | Extracted in a second pass |
@@ -400,17 +401,19 @@ Step mapping:
 ### Legacy context parser
 
 The importer parses legacy `content` once into structured sections. The runtime
-type stores the section list directly and never parses Markdown for structure.
+type stores the section tree directly and never parses Markdown for structure.
 
 - Split on ATX headings (`#{1,6}` followed by whitespace).
 - Ignore heading-like lines inside fenced code blocks.
 - Treat setext headings as body text. Only ATX headings start a section.
-- Content before the first heading becomes section `intro` with heading equal to
-  the derived title and level 0.
-- Each heading starts a section. The body runs until the next heading.
+- Content before the first heading becomes a top-level `intro` section with
+  heading equal to the derived title.
+- Each heading starts a section. The body runs until the next heading. Nest the
+  section under the nearest preceding heading with a lower level.
 - Section ID is the slugified heading. Duplicate slugs get `-2`, `-3`, and so
   on.
-- Preserve heading level, body whitespace, and code blocks.
+- Use heading levels to build nesting, and preserve body whitespace and code
+  blocks.
 - If there are no headings, create one section `content` with the derived title
   and the full `content` as its body.
 
@@ -502,7 +505,7 @@ be idempotent. A failure leaves snapshots intact and reports pending chunks.
 - Request-ID tests for retry replay and conflicting reuse.
 - Repository identity tests for Git, Jujutsu, SSH, HTTPS, `.git`, default ports,
   worktrees, path fallback, and adoption.
-- Context tests for status mapping, structured section round trips, duplicate
+- Context tests for status mapping, nested section round trips, duplicate
   headings, and stable section IDs.
 - Legacy import tests for the one-time Markdown parser: headings, code fences,
   no headings, and duplicate slugs.

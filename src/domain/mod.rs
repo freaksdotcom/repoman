@@ -17,7 +17,7 @@ mod status;
 mod todo;
 
 pub use actor::{Actor, ActorError};
-pub use context::{ContextSection, ContextTopic, HeadingLevel, HeadingLevelError};
+pub use context::{ContextSection, ContextTopic};
 pub use error::{StateError, StateErrorCode};
 pub use id::{PlanId, RepositoryId, RepositoryKey, Revision, SectionId, StepId, TodoId, TopicId};
 pub use link::{Link, LinkDomain, LinkId, LinkType, RecordRef};

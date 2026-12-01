@@ -115,8 +115,8 @@ language-neutral if this decision is revisited.
 
 - Titles are limited to 200 characters.
 - Todo descriptions are limited to 16 KiB.
-- A context topic is limited to 100 sections and 1 MiB of total section body
-  text, with each section body limited to 256 KiB.
+- A context topic is limited to 100 total sections across the tree and 1 MiB of
+  total section body text, with each section body limited to 256 KiB.
 - A plan objective is limited to 4 KiB, with at most 100 steps. A step
   description is limited to 16 KiB.
 - A record may carry at most 32 tags.
@@ -337,14 +337,14 @@ Nested collections are stored as JSON in the owning snapshot:
 
 - `todo_snapshots.tags_json` is an array of tag strings.
 - `context_topic_snapshots.sections_json` is an array of objects with `id`,
-  `heading`, `level`, and `body_md`.
+  `heading`, `body_md`, and nested `children`.
 - `plan_snapshots.steps_json` is an array of objects with `id`, `title`,
   `description`, `status`, `verification`, `created_at`, `updated_at`,
   `started_at`, and `completed_at`.
 - `plan_snapshots.tags_json` is an array of tag strings.
 
-`sections_json` is the canonical ordered structure for a context topic. Section
-bodies are rich text and are not parsed to recover the section list.
+`sections_json` is the canonical ordered section tree for a context topic.
+Section bodies are rich text and are not parsed to recover the structure.
 
 Plan steps are a distinct Rust type, not untyped JSON. `PlanStep` and the shared
 `Status` type define the fields, allowed values, ordering, and transition rules.
@@ -404,7 +404,8 @@ replaces exact reads.
 Indexed text:
 
 - Todos: one chunk per todo containing the title and description.
-- Context: one chunk per section containing the topic title, heading, and body.
+- Context: one chunk per section, traversing nested children, containing the
+  topic title, heading, and body.
   Sections longer than 4 KiB are split at paragraph boundaries.
 - Plans: one chunk for the title and objective, plus one chunk per step
   containing the plan title and step title.
@@ -544,9 +545,10 @@ identity rows without a lifecycle status and keep their own shape.
 
 ### Context
 
-- Each topic snapshot carries its complete ordered section list.
-- The section list is the canonical structure. Section bodies are rich text and
-  are not parsed to recover headings or ordering.
+- Each topic snapshot carries its complete ordered section tree.
+- The section tree is the canonical structure. Sections nest through `children`,
+  and vector order is document order. Section bodies are rich text and are not
+  parsed to recover structure.
 - Section IDs are stable within a topic and supplied by the writer. Missing
   sections are deleted from the next snapshot; new sections require new IDs.
 - Duplicate headings are allowed when section IDs differ.

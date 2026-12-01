@@ -1,62 +1,11 @@
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use crate::domain::impl_record_access;
 use crate::domain::{RecordMeta, RecordRevision, RecordTags, Revision, SectionId, TopicId};
 
-/// Heading level for a context section.
-///
-/// Level 0 is an intro section before any heading. Levels 1 through 6
-/// correspond to heading depths. Values above 6 are rejected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "u8", into = "u8")]
-pub struct HeadingLevel(u8);
-
-impl HeadingLevel {
-    /// An intro section before any heading.
-    pub const INTRO: Self = Self(0);
-
-    /// Returns a heading level, or `None` when it exceeds level 6.
-    pub const fn new(level: u8) -> Option<Self> {
-        if level <= 6 { Some(Self(level)) } else { None }
-    }
-
-    /// Returns the numeric level.
-    pub const fn get(self) -> u8 {
-        self.0
-    }
-}
-
-impl fmt::Display for HeadingLevel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl TryFrom<u8> for HeadingLevel {
-    type Error = HeadingLevelError;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        Self::new(value).ok_or(HeadingLevelError(value))
-    }
-}
-
-impl From<HeadingLevel> for u8 {
-    fn from(value: HeadingLevel) -> Self {
-        value.0
-    }
-}
-
-/// Error returned when a heading level exceeds the supported range.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("heading level {0} exceeds level 6")]
-pub struct HeadingLevelError(pub u8);
-
 /// One section of a context topic.
 ///
-/// The section list is the canonical document structure. `body_md` is rich
+/// The section tree is the canonical document structure. `body_md` is rich
 /// text and is not parsed to recover headings or ordering.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextSection {
@@ -64,10 +13,11 @@ pub struct ContextSection {
     pub id: SectionId,
     /// Section heading text.
     pub heading: String,
-    /// Heading depth. Level 0 marks an intro section.
-    pub level: HeadingLevel,
     /// Rich text for the section.
     pub body_md: String,
+    /// Nested subsections in document order.
+    #[serde(default)]
+    pub children: Vec<ContextSection>,
 }
 
 /// One full revision of a context topic.
@@ -80,7 +30,7 @@ pub struct ContextTopic {
     pub revision: Revision,
     /// Short summary of the topic.
     pub summary: String,
-    /// Canonical ordered sections. The structure is stored directly and is
+    /// Canonical ordered section tree. The structure is stored directly and is
     /// never rebuilt by parsing a Markdown field.
     pub sections: Vec<ContextSection>,
     /// Labels used for filtering and grouping.
@@ -108,16 +58,21 @@ mod tests {
     use chrono::{DateTime, Utc};
 
     #[test]
-    fn heading_levels_stop_at_six() {
-        assert_eq!(HeadingLevel::INTRO.get(), 0);
-        assert_eq!(HeadingLevel::new(0), Some(HeadingLevel::INTRO));
-        assert_eq!(HeadingLevel::new(6).map(HeadingLevel::get), Some(6));
-        assert!(HeadingLevel::new(7).is_none());
-        assert!(serde_json::from_str::<HeadingLevel>("7").is_err());
-        assert_eq!(
-            serde_json::to_string(&HeadingLevel::new(2).unwrap()).unwrap(),
-            "2"
-        );
+    fn nested_sections_serialize_with_children() {
+        let child = ContextSection {
+            id: SectionId::new("child"),
+            heading: "Child".to_owned(),
+            body_md: String::new(),
+            children: Vec::new(),
+        };
+        let parent = ContextSection {
+            id: SectionId::new("parent"),
+            heading: "Parent".to_owned(),
+            body_md: "Parent body".to_owned(),
+            children: vec![child],
+        };
+        let value = serde_json::to_value(&parent).unwrap();
+        assert_eq!(value["children"][0]["id"], "child");
     }
 
     #[test]
