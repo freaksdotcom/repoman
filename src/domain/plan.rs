@@ -5,10 +5,11 @@ use crate::domain::impl_record_access;
 use crate::domain::{PlanId, RecordMeta, RecordRevision, RecordTags, Revision, Status, StepId};
 
 /// How a plan's steps are managed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanMode {
     /// Steps are curated directly by a writer.
+    #[default]
     Explicit,
     /// Steps are produced or adjusted dynamically during execution.
     Dynamic,
@@ -312,6 +313,11 @@ mod tests {
         };
         assert_eq!(step.description, "Detailed instructions.");
         assert_eq!(step.title(), "Short title");
+    }
+
+    #[test]
+    fn plan_mode_defaults_to_explicit() {
+        assert_eq!(PlanMode::default(), PlanMode::Explicit);
     }
 
     #[test]
