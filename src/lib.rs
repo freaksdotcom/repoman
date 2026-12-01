@@ -5,3 +5,4 @@
 //! to and from these values at their own boundaries.
 
 pub mod domain;
+pub mod store;

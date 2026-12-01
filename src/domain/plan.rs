@@ -23,6 +23,15 @@ impl PlanMode {
             Self::Dynamic => "dynamic",
         }
     }
+
+    /// Parses a stored text form.
+    pub fn from_text(value: &str) -> Option<Self> {
+        match value {
+            "explicit" => Some(Self::Explicit),
+            "dynamic" => Some(Self::Dynamic),
+            _ => None,
+        }
+    }
 }
 
 /// One step inside a plan snapshot.

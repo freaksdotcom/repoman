@@ -1,0 +1,1628 @@
+//! SQLite-backed [`RecordStore`] implementation.
+//!
+//! The store keeps every snapshot revision per record and a global change feed.
+//! Reads go through current views that select the highest revision. Saves append
+//! one snapshot and one `changes` row in a single transaction.
+
+use std::path::Path;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OptionalExtension, params};
+use thiserror::Error;
+
+use crate::domain::{
+    ChangeAction, ContextSection, ContextTopic, Link, LinkDomain, LinkId, LinkType, Plan, PlanId,
+    PlanMode, PlanStep, RecordFilter, RecordMeta, RecordRef, RecordStore, RepositoryKey, Revision,
+    SearchHit, Status, Todo, TodoId, TopicId,
+};
+
+/// Errors from the native SQLite store.
+#[derive(Debug, Error)]
+pub enum SqliteStoreError {
+    /// SQLite rejected an operation.
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    /// A stored JSON column could not be decoded, or a value could not be
+    /// encoded.
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+    /// The database path or its parent directory could not be prepared.
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    /// A stored timestamp is not valid RFC 3339.
+    #[error("timestamp: {0}")]
+    Time(#[from] chrono::ParseError),
+    /// A stored value failed domain validation.
+    #[error("invalid record: {0}")]
+    Invalid(String),
+    /// The supplied expected revision does not match the current revision.
+    #[error("stale revision: expected {expected}, current {current:?}")]
+    StaleRevision {
+        expected: Revision,
+        current: Option<Revision>,
+    },
+    /// The shared status machine does not allow the requested transition.
+    #[error("invalid status transition: {from} -> {to}")]
+    InvalidTransition { from: String, to: String },
+}
+
+/// SQLite-backed repository state store.
+pub struct SqliteStore {
+    connection: Connection,
+    actor: String,
+}
+
+impl SqliteStore {
+    /// Opens or creates a store at `path`.
+    pub fn open(
+        path: impl AsRef<Path>,
+        actor: impl Into<String>,
+    ) -> Result<Self, SqliteStoreError> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            #[cfg(unix)]
+            let parent_existed = parent.exists();
+            std::fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                if !parent_existed {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+                }
+            }
+        }
+        #[cfg(unix)]
+        let file_existed = path.exists();
+        let connection = Connection::open(path)?;
+        #[cfg(unix)]
+        {
+            if !file_existed {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+            }
+        }
+        Self::from_connection(connection, actor)
+    }
+
+    /// Opens an in-memory store for tests.
+    pub fn open_in_memory(actor: impl Into<String>) -> Result<Self, SqliteStoreError> {
+        Self::from_connection(Connection::open_in_memory()?, actor)
+    }
+
+    fn from_connection(
+        connection: Connection,
+        actor: impl Into<String>,
+    ) -> Result<Self, SqliteStoreError> {
+        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.pragma_update(None, "foreign_keys", "ON")?;
+        let _: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        let store = Self {
+            connection,
+            actor: actor.into(),
+        };
+        store.ensure_schema()?;
+        Ok(store)
+    }
+
+    fn ensure_schema(&self) -> Result<(), SqliteStoreError> {
+        self.connection.execute_batch(SCHEMA)?;
+        let version: i64 = self.connection.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )?;
+        if version == 0 {
+            self.connection.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
+                [format_time(Utc::now())],
+            )?;
+        } else if version > 1 {
+            return Err(SqliteStoreError::Invalid(format!(
+                "unsupported schema version {version}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn repository_id(&self, repository: &RepositoryKey) -> Result<Option<i64>, SqliteStoreError> {
+        self.connection
+            .query_row(
+                "SELECT repository_id FROM repositories WHERE repository_key = ?1",
+                [repository.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    fn ensure_repository(
+        connection: &Connection,
+        repository: &RepositoryKey,
+    ) -> Result<i64, SqliteStoreError> {
+        connection.execute(
+            "INSERT OR IGNORE INTO repositories (repository_key, created_at) VALUES (?1, ?2)",
+            params![repository.as_str(), format_time(Utc::now())],
+        )?;
+        connection
+            .query_row(
+                "SELECT repository_id FROM repositories WHERE repository_key = ?1",
+                [repository.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    }
+}
+
+impl RecordStore for SqliteStore {
+    type Error = SqliteStoreError;
+
+    fn todo(&self, repository: &RepositoryKey, id: &TodoId) -> Result<Option<Todo>, Self::Error> {
+        let Some(repository_id) = self.repository_id(repository)? else {
+            return Ok(None);
+        };
+        let query = format!(
+            "SELECT {TODO_COLUMNS} FROM current_todos WHERE repository_id = ?1 AND todo_id = ?2"
+        );
+        let row = self
+            .connection
+            .query_row(&query, params![repository_id, id.as_str()], todo_row)
+            .optional()?;
+        row.map(todo_from_row).transpose()
+    }
+
+    fn plan(&self, repository: &RepositoryKey, id: &PlanId) -> Result<Option<Plan>, Self::Error> {
+        let Some(repository_id) = self.repository_id(repository)? else {
+            return Ok(None);
+        };
+        let query = format!(
+            "SELECT {PLAN_COLUMNS} FROM current_plans WHERE repository_id = ?1 AND plan_id = ?2"
+        );
+        let row = self
+            .connection
+            .query_row(&query, params![repository_id, id.as_str()], plan_row)
+            .optional()?;
+        row.map(plan_from_row).transpose()
+    }
+
+    fn context(
+        &self,
+        repository: &RepositoryKey,
+        id: &TopicId,
+    ) -> Result<Option<ContextTopic>, Self::Error> {
+        let Some(repository_id) = self.repository_id(repository)? else {
+            return Ok(None);
+        };
+        let query = format!(
+            "SELECT {CONTEXT_COLUMNS} FROM current_context_topics WHERE repository_id = ?1 AND topic_id = ?2"
+        );
+        let row = self
+            .connection
+            .query_row(&query, params![repository_id, id.as_str()], context_row)
+            .optional()?;
+        row.map(context_from_row).transpose()
+    }
+
+    fn todos(
+        &self,
+        repository: &RepositoryKey,
+        filter: &RecordFilter,
+    ) -> Result<Vec<Todo>, Self::Error> {
+        let Some(repository_id) = self.repository_id(repository)? else {
+            return Ok(Vec::new());
+        };
+        let query = format!("SELECT {TODO_COLUMNS} FROM current_todos WHERE repository_id = ?1");
+        let mut statement = self.connection.prepare(&query)?;
+        let rows = statement
+            .query_map(params![repository_id], todo_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut todos = rows
+            .into_iter()
+            .map(todo_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        todos.retain(|todo| filter.matches(todo) && filter.matches_owner(todo.owner.as_deref()));
+        if let Some(limit) = filter.limit {
+            todos.truncate(limit);
+        }
+        Ok(todos)
+    }
+
+    fn plans(
+        &self,
+        repository: &RepositoryKey,
+        filter: &RecordFilter,
+    ) -> Result<Vec<Plan>, Self::Error> {
+        let Some(repository_id) = self.repository_id(repository)? else {
+            return Ok(Vec::new());
+        };
+        let query = format!("SELECT {PLAN_COLUMNS} FROM current_plans WHERE repository_id = ?1");
+        let mut statement = self.connection.prepare(&query)?;
+        let rows = statement
+            .query_map(params![repository_id], plan_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut plans = rows
+            .into_iter()
+            .map(plan_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        plans.retain(|plan| filter.matches(plan) && filter.matches_owner(plan.owner.as_deref()));
+        if let Some(limit) = filter.limit {
+            plans.truncate(limit);
+        }
+        Ok(plans)
+    }
+
+    fn contexts(
+        &self,
+        repository: &RepositoryKey,
+        filter: &RecordFilter,
+    ) -> Result<Vec<ContextTopic>, Self::Error> {
+        let Some(repository_id) = self.repository_id(repository)? else {
+            return Ok(Vec::new());
+        };
+        let query = format!(
+            "SELECT {CONTEXT_COLUMNS} FROM current_context_topics WHERE repository_id = ?1"
+        );
+        let mut statement = self.connection.prepare(&query)?;
+        let rows = statement
+            .query_map(params![repository_id], context_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut contexts = rows
+            .into_iter()
+            .map(context_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        contexts.retain(|context| filter.matches(context));
+        if let Some(limit) = filter.limit {
+            contexts.truncate(limit);
+        }
+        Ok(contexts)
+    }
+
+    fn links_from(
+        &self,
+        repository: &RepositoryKey,
+        record: &RecordRef,
+    ) -> Result<Vec<Link>, Self::Error> {
+        let Some(repository_id) = self.repository_id(repository)? else {
+            return Ok(Vec::new());
+        };
+        let query = format!(
+            "SELECT {LINK_COLUMNS} FROM current_links WHERE repository_id = ?1 AND source_domain = ?2 AND source_id = ?3 AND status <> 'removed'"
+        );
+        let mut statement = self.connection.prepare(&query)?;
+        let rows = statement
+            .query_map(
+                params![repository_id, record.domain.as_str(), record.id.as_str()],
+                link_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter().map(link_from_row).collect()
+    }
+
+    fn links_to(
+        &self,
+        repository: &RepositoryKey,
+        record: &RecordRef,
+    ) -> Result<Vec<Link>, Self::Error> {
+        let Some(repository_id) = self.repository_id(repository)? else {
+            return Ok(Vec::new());
+        };
+        let query = format!(
+            "SELECT {LINK_COLUMNS} FROM current_links WHERE repository_id = ?1 AND target_domain = ?2 AND target_id = ?3 AND status <> 'removed'"
+        );
+        let mut statement = self.connection.prepare(&query)?;
+        let rows = statement
+            .query_map(
+                params![repository_id, record.domain.as_str(), record.id.as_str()],
+                link_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter().map(link_from_row).collect()
+    }
+
+    fn search(
+        &self,
+        repository: &RepositoryKey,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, Self::Error> {
+        let needle = query.to_lowercase();
+        if limit == 0 || needle.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut hits = Vec::new();
+        for todo in self.todos(repository, &RecordFilter::default())? {
+            let text = format!("{} {}", todo.meta.title, todo.description);
+            if let Some(snippet) = snippet(&text, &needle) {
+                hits.push(SearchHit {
+                    domain: LinkDomain::Todo,
+                    record_id: todo.meta.id.as_str().to_owned(),
+                    title: todo.meta.title.clone(),
+                    revision: todo.revision,
+                    snippet,
+                });
+                if hits.len() >= limit {
+                    return Ok(hits);
+                }
+            }
+        }
+        for plan in self.plans(repository, &RecordFilter::default())? {
+            let mut text = format!("{} {}", plan.meta.title, plan.description);
+            for step in &plan.steps {
+                text.push(' ');
+                text.push_str(&step.meta.title);
+                text.push(' ');
+                text.push_str(&step.description);
+            }
+            if let Some(snippet) = snippet(&text, &needle) {
+                hits.push(SearchHit {
+                    domain: LinkDomain::Plan,
+                    record_id: plan.meta.id.as_str().to_owned(),
+                    title: plan.meta.title.clone(),
+                    revision: plan.revision,
+                    snippet,
+                });
+                if hits.len() >= limit {
+                    return Ok(hits);
+                }
+            }
+        }
+        for context in self.contexts(repository, &RecordFilter::default())? {
+            let mut text = format!("{} {}", context.meta.title, context.description);
+            for section in &context.sections {
+                collect_section_text(section, &mut text);
+            }
+            if let Some(snippet) = snippet(&text, &needle) {
+                hits.push(SearchHit {
+                    domain: LinkDomain::Context,
+                    record_id: context.meta.id.as_str().to_owned(),
+                    title: context.meta.title.clone(),
+                    revision: context.revision,
+                    snippet,
+                });
+                if hits.len() >= limit {
+                    return Ok(hits);
+                }
+            }
+        }
+        Ok(hits)
+    }
+
+    fn save_todo(
+        &mut self,
+        repository: &RepositoryKey,
+        mut todo: Todo,
+        expected_revision: Option<Revision>,
+    ) -> Result<Todo, Self::Error> {
+        let transaction = self.connection.transaction()?;
+        let repository_id = Self::ensure_repository(&transaction, repository)?;
+        let current = transaction
+            .query_row(
+                "SELECT revision, status FROM todo_snapshots WHERE repository_id = ?1 AND todo_id = ?2 ORDER BY revision DESC LIMIT 1",
+                params![repository_id, todo.meta.id.as_str()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let (next_revision, previous) =
+            next_snapshot_revision(current, expected_revision, todo.meta.status)?;
+        todo.revision = next_revision;
+
+        let review_after = todo.review_after.map(format_time);
+        let tags_json = serde_json::to_string(&todo.tags)?;
+        let created_at = format_time(todo.meta.created_at);
+        let updated_at = format_time(todo.meta.updated_at);
+        let started_at = todo.meta.started_at.map(format_time);
+        let completed_at = todo.meta.completed_at.map(format_time);
+        transaction.execute(
+            "INSERT INTO todo_snapshots (
+                repository_id, todo_id, revision, title, description, status, owner, sort_order,
+                verification, blocking_reason, review_after, tags_json, created_at, updated_at,
+                started_at, completed_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                repository_id,
+                todo.meta.id.as_str(),
+                next_revision.get() as i64,
+                &todo.meta.title,
+                &todo.description,
+                todo.meta.status.as_str(),
+                todo.owner.as_deref(),
+                todo.sort_order,
+                todo.verification.as_deref(),
+                todo.blocking_reason.as_deref(),
+                review_after,
+                tags_json,
+                created_at,
+                updated_at,
+                started_at,
+                completed_at,
+            ],
+        )?;
+        insert_change(
+            &transaction,
+            repository_id,
+            ChangeEntry {
+                domain: "todo",
+                record_id: todo.meta.id.as_str(),
+                revision: next_revision,
+                action: action_for(previous, todo.meta.status),
+            },
+            &self.actor,
+            todo.meta.updated_at,
+        )?;
+        transaction.commit()?;
+        Ok(todo)
+    }
+
+    fn save_plan(
+        &mut self,
+        repository: &RepositoryKey,
+        mut plan: Plan,
+        expected_revision: Option<Revision>,
+    ) -> Result<Plan, Self::Error> {
+        let transaction = self.connection.transaction()?;
+        let repository_id = Self::ensure_repository(&transaction, repository)?;
+        let current = transaction
+            .query_row(
+                "SELECT revision, status FROM plan_snapshots WHERE repository_id = ?1 AND plan_id = ?2 ORDER BY revision DESC LIMIT 1",
+                params![repository_id, plan.meta.id.as_str()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let (next_revision, previous) =
+            next_snapshot_revision(current, expected_revision, plan.meta.status)?;
+        plan.revision = next_revision;
+
+        let steps_json = serde_json::to_string(&plan.steps)?;
+        let tags_json = serde_json::to_string(&plan.tags)?;
+        let created_at = format_time(plan.meta.created_at);
+        let updated_at = format_time(plan.meta.updated_at);
+        let started_at = plan.meta.started_at.map(format_time);
+        let completed_at = plan.meta.completed_at.map(format_time);
+        transaction.execute(
+            "INSERT INTO plan_snapshots (
+                repository_id, plan_id, revision, title, description, mode, owner, steps_json,
+                tags_json, status, blocking_reason, cancellation_reason, verification,
+                created_at, updated_at, started_at, completed_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                repository_id,
+                plan.meta.id.as_str(),
+                next_revision.get() as i64,
+                &plan.meta.title,
+                &plan.description,
+                plan.mode.as_str(),
+                plan.owner.as_deref(),
+                steps_json,
+                tags_json,
+                plan.meta.status.as_str(),
+                plan.blocking_reason.as_deref(),
+                plan.cancellation_reason.as_deref(),
+                plan.verification.as_deref(),
+                created_at,
+                updated_at,
+                started_at,
+                completed_at,
+            ],
+        )?;
+        insert_change(
+            &transaction,
+            repository_id,
+            ChangeEntry {
+                domain: "plan",
+                record_id: plan.meta.id.as_str(),
+                revision: next_revision,
+                action: action_for(previous, plan.meta.status),
+            },
+            &self.actor,
+            plan.meta.updated_at,
+        )?;
+        transaction.commit()?;
+        Ok(plan)
+    }
+
+    fn save_context(
+        &mut self,
+        repository: &RepositoryKey,
+        mut context: ContextTopic,
+        expected_revision: Option<Revision>,
+    ) -> Result<ContextTopic, Self::Error> {
+        let transaction = self.connection.transaction()?;
+        let repository_id = Self::ensure_repository(&transaction, repository)?;
+        let current = transaction
+            .query_row(
+                "SELECT revision, status FROM context_topic_snapshots WHERE repository_id = ?1 AND topic_id = ?2 ORDER BY revision DESC LIMIT 1",
+                params![repository_id, context.meta.id.as_str()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let (next_revision, previous) =
+            next_snapshot_revision(current, expected_revision, context.meta.status)?;
+        context.revision = next_revision;
+
+        let sections_json = serde_json::to_string(&context.sections)?;
+        let tags_json = serde_json::to_string(&context.tags)?;
+        let created_at = format_time(context.meta.created_at);
+        let updated_at = format_time(context.meta.updated_at);
+        let started_at = context.meta.started_at.map(format_time);
+        let completed_at = context.meta.completed_at.map(format_time);
+        transaction.execute(
+            "INSERT INTO context_topic_snapshots (
+                repository_id, topic_id, revision, title, description, sections_json, tags_json,
+                status, created_at, updated_at, started_at, completed_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                repository_id,
+                context.meta.id.as_str(),
+                next_revision.get() as i64,
+                &context.meta.title,
+                &context.description,
+                sections_json,
+                tags_json,
+                context.meta.status.as_str(),
+                created_at,
+                updated_at,
+                started_at,
+                completed_at,
+            ],
+        )?;
+        insert_change(
+            &transaction,
+            repository_id,
+            ChangeEntry {
+                domain: "context",
+                record_id: context.meta.id.as_str(),
+                revision: next_revision,
+                action: action_for(previous, context.meta.status),
+            },
+            &self.actor,
+            context.meta.updated_at,
+        )?;
+        transaction.commit()?;
+        Ok(context)
+    }
+
+    fn save_link(
+        &mut self,
+        repository: &RepositoryKey,
+        mut link: Link,
+        expected_revision: Option<Revision>,
+    ) -> Result<Link, Self::Error> {
+        let transaction = self.connection.transaction()?;
+        let repository_id = Self::ensure_repository(&transaction, repository)?;
+        let current = transaction
+            .query_row(
+                "SELECT revision, status FROM link_snapshots WHERE repository_id = ?1 AND link_id = ?2 ORDER BY revision DESC LIMIT 1",
+                params![repository_id, link.link_id.as_str()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let (next_revision, previous) =
+            next_snapshot_revision(current, expected_revision, link.status)?;
+        link.revision = next_revision;
+
+        let created_at = format_time(link.created_at);
+        let updated_at = format_time(link.updated_at);
+        let started_at = link.started_at.map(format_time);
+        let completed_at = link.completed_at.map(format_time);
+        transaction.execute(
+            "INSERT INTO link_snapshots (
+                repository_id, link_id, revision, status, source_domain, source_id,
+                target_domain, target_id, link_type, created_at, updated_at, started_at, completed_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                repository_id,
+                link.link_id.as_str(),
+                next_revision.get() as i64,
+                link.status.as_str(),
+                link.source.domain.as_str(),
+                &link.source.id,
+                link.target.domain.as_str(),
+                &link.target.id,
+                link.link_type.as_str(),
+                created_at,
+                updated_at,
+                started_at,
+                completed_at,
+            ],
+        )?;
+        insert_change(
+            &transaction,
+            repository_id,
+            ChangeEntry {
+                domain: "link",
+                record_id: link.link_id.as_str(),
+                revision: next_revision,
+                action: link_action(previous, link.status),
+            },
+            &self.actor,
+            link.updated_at,
+        )?;
+        transaction.commit()?;
+        Ok(link)
+    }
+}
+
+const TODO_COLUMNS: &str = "todo_id, revision, title, description, status, owner, sort_order, verification, blocking_reason, review_after, tags_json, created_at, updated_at, started_at, completed_at";
+const PLAN_COLUMNS: &str = "plan_id, revision, title, description, mode, owner, steps_json, tags_json, status, blocking_reason, cancellation_reason, verification, created_at, updated_at, started_at, completed_at";
+const CONTEXT_COLUMNS: &str = "topic_id, revision, title, description, sections_json, tags_json, status, created_at, updated_at, started_at, completed_at";
+const LINK_COLUMNS: &str = "link_id, revision, status, source_domain, source_id, target_domain, target_id, link_type, created_at, updated_at, started_at, completed_at";
+
+struct TodoRow {
+    todo_id: String,
+    revision: i64,
+    title: String,
+    description: String,
+    status: String,
+    owner: Option<String>,
+    sort_order: i64,
+    verification: Option<String>,
+    blocking_reason: Option<String>,
+    review_after: Option<String>,
+    tags_json: String,
+    created_at: String,
+    updated_at: String,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+}
+
+struct PlanRow {
+    plan_id: String,
+    revision: i64,
+    title: String,
+    description: String,
+    mode: String,
+    owner: Option<String>,
+    steps_json: String,
+    tags_json: String,
+    status: String,
+    blocking_reason: Option<String>,
+    cancellation_reason: Option<String>,
+    verification: Option<String>,
+    created_at: String,
+    updated_at: String,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+}
+
+struct ContextRow {
+    topic_id: String,
+    revision: i64,
+    title: String,
+    description: String,
+    sections_json: String,
+    tags_json: String,
+    status: String,
+    created_at: String,
+    updated_at: String,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+}
+
+struct LinkRow {
+    link_id: String,
+    revision: i64,
+    status: String,
+    source_domain: String,
+    source_id: String,
+    target_domain: String,
+    target_id: String,
+    link_type: String,
+    created_at: String,
+    updated_at: String,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+}
+
+fn todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoRow> {
+    Ok(TodoRow {
+        todo_id: row.get(0)?,
+        revision: row.get(1)?,
+        title: row.get(2)?,
+        description: row.get(3)?,
+        status: row.get(4)?,
+        owner: row.get(5)?,
+        sort_order: row.get(6)?,
+        verification: row.get(7)?,
+        blocking_reason: row.get(8)?,
+        review_after: row.get(9)?,
+        tags_json: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
+        started_at: row.get(13)?,
+        completed_at: row.get(14)?,
+    })
+}
+
+fn plan_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlanRow> {
+    Ok(PlanRow {
+        plan_id: row.get(0)?,
+        revision: row.get(1)?,
+        title: row.get(2)?,
+        description: row.get(3)?,
+        mode: row.get(4)?,
+        owner: row.get(5)?,
+        steps_json: row.get(6)?,
+        tags_json: row.get(7)?,
+        status: row.get(8)?,
+        blocking_reason: row.get(9)?,
+        cancellation_reason: row.get(10)?,
+        verification: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
+        started_at: row.get(14)?,
+        completed_at: row.get(15)?,
+    })
+}
+
+fn context_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContextRow> {
+    Ok(ContextRow {
+        topic_id: row.get(0)?,
+        revision: row.get(1)?,
+        title: row.get(2)?,
+        description: row.get(3)?,
+        sections_json: row.get(4)?,
+        tags_json: row.get(5)?,
+        status: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+        started_at: row.get(9)?,
+        completed_at: row.get(10)?,
+    })
+}
+
+fn link_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LinkRow> {
+    Ok(LinkRow {
+        link_id: row.get(0)?,
+        revision: row.get(1)?,
+        status: row.get(2)?,
+        source_domain: row.get(3)?,
+        source_id: row.get(4)?,
+        target_domain: row.get(5)?,
+        target_id: row.get(6)?,
+        link_type: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+        started_at: row.get(10)?,
+        completed_at: row.get(11)?,
+    })
+}
+
+fn todo_from_row(row: TodoRow) -> Result<Todo, SqliteStoreError> {
+    let meta = RecordMeta {
+        id: TodoId::new(row.todo_id),
+        title: row.title,
+        status: status_from_text(&row.status)?,
+        created_at: parse_time(&row.created_at)?,
+        updated_at: parse_time(&row.updated_at)?,
+        started_at: opt_time(row.started_at.as_deref())?,
+        completed_at: opt_time(row.completed_at.as_deref())?,
+    };
+    Ok(Todo {
+        meta,
+        revision: revision_from_i64(row.revision)?,
+        description: row.description,
+        owner: row.owner,
+        sort_order: row.sort_order,
+        verification: row.verification,
+        blocking_reason: row.blocking_reason,
+        review_after: opt_time(row.review_after.as_deref())?,
+        tags: serde_json::from_str(&row.tags_json)?,
+    })
+}
+
+fn plan_from_row(row: PlanRow) -> Result<Plan, SqliteStoreError> {
+    let meta = RecordMeta {
+        id: PlanId::new(row.plan_id),
+        title: row.title,
+        status: status_from_text(&row.status)?,
+        created_at: parse_time(&row.created_at)?,
+        updated_at: parse_time(&row.updated_at)?,
+        started_at: opt_time(row.started_at.as_deref())?,
+        completed_at: opt_time(row.completed_at.as_deref())?,
+    };
+    let mode = PlanMode::from_text(&row.mode)
+        .ok_or_else(|| SqliteStoreError::Invalid(format!("invalid plan mode {:?}", row.mode)))?;
+    Ok(Plan {
+        meta,
+        revision: revision_from_i64(row.revision)?,
+        description: row.description,
+        mode,
+        owner: row.owner,
+        steps: serde_json::from_str::<Vec<PlanStep>>(&row.steps_json)?,
+        tags: serde_json::from_str(&row.tags_json)?,
+        blocking_reason: row.blocking_reason,
+        cancellation_reason: row.cancellation_reason,
+        verification: row.verification,
+    })
+}
+
+fn context_from_row(row: ContextRow) -> Result<ContextTopic, SqliteStoreError> {
+    let meta = RecordMeta {
+        id: TopicId::new(row.topic_id),
+        title: row.title,
+        status: status_from_text(&row.status)?,
+        created_at: parse_time(&row.created_at)?,
+        updated_at: parse_time(&row.updated_at)?,
+        started_at: opt_time(row.started_at.as_deref())?,
+        completed_at: opt_time(row.completed_at.as_deref())?,
+    };
+    Ok(ContextTopic {
+        meta,
+        revision: revision_from_i64(row.revision)?,
+        description: row.description,
+        sections: serde_json::from_str::<Vec<ContextSection>>(&row.sections_json)?,
+        tags: serde_json::from_str(&row.tags_json)?,
+    })
+}
+
+fn link_from_row(row: LinkRow) -> Result<Link, SqliteStoreError> {
+    let source_domain = LinkDomain::from_text(&row.source_domain).ok_or_else(|| {
+        SqliteStoreError::Invalid(format!("invalid source domain {:?}", row.source_domain))
+    })?;
+    let target_domain = LinkDomain::from_text(&row.target_domain).ok_or_else(|| {
+        SqliteStoreError::Invalid(format!("invalid target domain {:?}", row.target_domain))
+    })?;
+    let link_type = LinkType::from_text(&row.link_type).ok_or_else(|| {
+        SqliteStoreError::Invalid(format!("invalid link type {:?}", row.link_type))
+    })?;
+    Ok(Link {
+        link_id: LinkId::new(row.link_id),
+        revision: revision_from_i64(row.revision)?,
+        status: status_from_text(&row.status)?,
+        source: RecordRef::new(source_domain, row.source_id),
+        target: RecordRef::new(target_domain, row.target_id),
+        link_type,
+        created_at: parse_time(&row.created_at)?,
+        updated_at: parse_time(&row.updated_at)?,
+        started_at: opt_time(row.started_at.as_deref())?,
+        completed_at: opt_time(row.completed_at.as_deref())?,
+    })
+}
+
+fn next_snapshot_revision(
+    current: Option<(i64, String)>,
+    expected: Option<Revision>,
+    next_status: Status,
+) -> Result<(Revision, Option<Status>), SqliteStoreError> {
+    match current {
+        Some((revision, status)) => {
+            let current_revision = revision_from_i64(revision)?;
+            if let Some(expected) = expected
+                && expected != current_revision
+            {
+                return Err(SqliteStoreError::StaleRevision {
+                    expected,
+                    current: Some(current_revision),
+                });
+            }
+            let previous = status_from_text(&status)?;
+            if previous != next_status && !previous.can_transition_to(next_status) {
+                return Err(SqliteStoreError::InvalidTransition {
+                    from: previous.as_str().to_owned(),
+                    to: next_status.as_str().to_owned(),
+                });
+            }
+            let next_revision = current_revision
+                .checked_next()
+                .ok_or_else(|| SqliteStoreError::Invalid("revision overflow".to_owned()))?;
+            Ok((next_revision, Some(previous)))
+        }
+        None => {
+            if let Some(expected) = expected {
+                return Err(SqliteStoreError::StaleRevision {
+                    expected,
+                    current: None,
+                });
+            }
+            Ok((Revision::FIRST, None))
+        }
+    }
+}
+
+fn action_for(previous: Option<Status>, next: Status) -> ChangeAction {
+    let Some(previous) = previous else {
+        return ChangeAction::Create;
+    };
+    if previous == next {
+        return ChangeAction::Edit;
+    }
+    if previous == Status::Removed {
+        return ChangeAction::Restore;
+    }
+    if matches!(previous, Status::Completed | Status::Cancelled)
+        && matches!(next, Status::Open | Status::Active)
+    {
+        return ChangeAction::Reopen;
+    }
+    match next {
+        Status::Removed => ChangeAction::Remove,
+        Status::Completed => ChangeAction::Complete,
+        Status::Cancelled => ChangeAction::Cancel,
+        Status::Active => ChangeAction::Start,
+        Status::Blocked => ChangeAction::Block,
+        _ => ChangeAction::Edit,
+    }
+}
+
+fn link_action(previous: Option<Status>, next: Status) -> ChangeAction {
+    if next == Status::Removed {
+        return ChangeAction::RemoveLink;
+    }
+    match previous {
+        None | Some(Status::Removed) => ChangeAction::AddLink,
+        Some(_) => ChangeAction::Edit,
+    }
+}
+
+struct ChangeEntry<'a> {
+    domain: &'a str,
+    record_id: &'a str,
+    revision: Revision,
+    action: ChangeAction,
+}
+
+fn insert_change(
+    connection: &Connection,
+    repository_id: i64,
+    entry: ChangeEntry<'_>,
+    actor: &str,
+    occurred_at: DateTime<Utc>,
+) -> Result<(), SqliteStoreError> {
+    connection.execute(
+        "INSERT INTO changes (repository_id, domain, record_id, record_revision, action, actor, occurred_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            repository_id,
+            entry.domain,
+            entry.record_id,
+            entry.revision.get() as i64,
+            entry.action.as_str(),
+            actor,
+            format_time(occurred_at),
+        ],
+    )?;
+    Ok(())
+}
+
+fn format_time(value: DateTime<Utc>) -> String {
+    value.to_rfc3339()
+}
+
+fn parse_time(value: &str) -> Result<DateTime<Utc>, SqliteStoreError> {
+    Ok(DateTime::parse_from_rfc3339(value)?.with_timezone(&Utc))
+}
+
+fn opt_time(value: Option<&str>) -> Result<Option<DateTime<Utc>>, SqliteStoreError> {
+    value.map(parse_time).transpose()
+}
+
+fn revision_from_i64(value: i64) -> Result<Revision, SqliteStoreError> {
+    u32::try_from(value)
+        .ok()
+        .and_then(Revision::new)
+        .ok_or_else(|| SqliteStoreError::Invalid(format!("invalid revision {value}")))
+}
+
+fn status_from_text(value: &str) -> Result<Status, SqliteStoreError> {
+    Status::from_text(value)
+        .ok_or_else(|| SqliteStoreError::Invalid(format!("invalid status {value:?}")))
+}
+
+fn snippet(text: &str, needle: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let found = lower.find(needle)?;
+    let char_index = lower[..found].chars().count();
+    let start = text
+        .char_indices()
+        .nth(char_index.saturating_sub(40))
+        .map(|(index, _)| index)
+        .unwrap_or(0);
+    let snippet: String = text[start..].chars().take(160).collect();
+    Some(snippet.replace('\n', " "))
+}
+
+fn collect_section_text(section: &ContextSection, text: &mut String) {
+    text.push(' ');
+    text.push_str(&section.heading);
+    text.push(' ');
+    text.push_str(&section.description);
+    for child in &section.children {
+        collect_section_text(child, text);
+    }
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS repositories (
+    repository_id INTEGER PRIMARY KEY,
+    repository_key TEXT NOT NULL UNIQUE,
+    origin_url TEXT,
+    superseded_by INTEGER REFERENCES repositories(repository_id),
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS changes (
+    change_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
+    domain TEXT NOT NULL CHECK (domain IN ('todo', 'context', 'plan', 'link')),
+    record_id TEXT NOT NULL,
+    record_revision INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    occurred_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS changes_record_revision_uq
+    ON changes(repository_id, domain, record_id, record_revision);
+CREATE INDEX IF NOT EXISTS changes_repository_idx
+    ON changes(repository_id, change_id);
+
+CREATE TABLE IF NOT EXISTS todo_snapshots (
+    repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
+    todo_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','completed','cancelled','removed')),
+    owner TEXT,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    verification TEXT,
+    blocking_reason TEXT,
+    review_after TEXT,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT,
+    PRIMARY KEY (repository_id, todo_id, revision),
+    CHECK (revision > 0),
+    CHECK (status <> 'completed' OR (completed_at IS NOT NULL AND verification IS NOT NULL)),
+    CHECK (status NOT IN ('completed','cancelled','removed') OR completed_at IS NOT NULL)
+);
+
+CREATE TABLE IF NOT EXISTS context_topic_snapshots (
+    repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
+    topic_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    sections_json TEXT NOT NULL DEFAULT '[]',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','completed','cancelled','removed')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT,
+    PRIMARY KEY (repository_id, topic_id, revision),
+    CHECK (revision > 0),
+    CHECK (status NOT IN ('completed','cancelled','removed') OR completed_at IS NOT NULL)
+);
+
+CREATE TABLE IF NOT EXISTS plan_snapshots (
+    repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
+    plan_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('explicit','dynamic')),
+    owner TEXT,
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','completed','cancelled','removed')),
+    blocking_reason TEXT,
+    cancellation_reason TEXT,
+    verification TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT,
+    PRIMARY KEY (repository_id, plan_id, revision),
+    CHECK (revision > 0),
+    CHECK (status <> 'active' OR started_at IS NOT NULL),
+    CHECK (status NOT IN ('completed','cancelled','removed') OR completed_at IS NOT NULL)
+);
+
+CREATE TABLE IF NOT EXISTS link_snapshots (
+    repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
+    link_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','completed','cancelled','removed')),
+    source_domain TEXT NOT NULL CHECK (source_domain IN ('todo','context','plan')),
+    source_id TEXT NOT NULL,
+    target_domain TEXT NOT NULL CHECK (target_domain IN ('todo','context','plan')),
+    target_id TEXT NOT NULL,
+    link_type TEXT NOT NULL CHECK (link_type IN ('tracks','informed_by','references','supersedes')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT,
+    PRIMARY KEY (repository_id, link_id, revision),
+    CHECK (revision > 0),
+    CHECK (status NOT IN ('completed','cancelled','removed') OR completed_at IS NOT NULL)
+);
+
+CREATE VIEW IF NOT EXISTS current_todos AS
+SELECT s.* FROM todo_snapshots s
+WHERE s.revision = (
+    SELECT MAX(s2.revision) FROM todo_snapshots s2
+    WHERE s2.repository_id = s.repository_id AND s2.todo_id = s.todo_id
+);
+
+CREATE VIEW IF NOT EXISTS current_context_topics AS
+SELECT s.* FROM context_topic_snapshots s
+WHERE s.revision = (
+    SELECT MAX(s2.revision) FROM context_topic_snapshots s2
+    WHERE s2.repository_id = s.repository_id AND s2.topic_id = s.topic_id
+);
+
+CREATE VIEW IF NOT EXISTS current_plans AS
+SELECT s.* FROM plan_snapshots s
+WHERE s.revision = (
+    SELECT MAX(s2.revision) FROM plan_snapshots s2
+    WHERE s2.repository_id = s.repository_id AND s2.plan_id = s.plan_id
+);
+
+CREATE VIEW IF NOT EXISTS current_links AS
+SELECT s.* FROM link_snapshots s
+WHERE s.revision = (
+    SELECT MAX(s2.revision) FROM link_snapshots s2
+    WHERE s2.repository_id = s.repository_id AND s2.link_id = s.link_id
+);
+
+CREATE INDEX IF NOT EXISTS todo_snapshots_current_idx
+    ON todo_snapshots(repository_id, todo_id, revision DESC);
+CREATE INDEX IF NOT EXISTS todo_snapshots_status_idx
+    ON todo_snapshots(repository_id, status, revision DESC);
+CREATE INDEX IF NOT EXISTS context_topic_snapshots_current_idx
+    ON context_topic_snapshots(repository_id, topic_id, revision DESC);
+CREATE INDEX IF NOT EXISTS plan_snapshots_current_idx
+    ON plan_snapshots(repository_id, plan_id, revision DESC);
+CREATE INDEX IF NOT EXISTS plan_snapshots_status_idx
+    ON plan_snapshots(repository_id, status, revision DESC);
+CREATE INDEX IF NOT EXISTS link_snapshots_current_idx
+    ON link_snapshots(repository_id, link_id, revision DESC);
+CREATE INDEX IF NOT EXISTS link_snapshots_source_idx
+    ON link_snapshots(repository_id, source_domain, source_id, revision DESC);
+CREATE INDEX IF NOT EXISTS link_snapshots_target_idx
+    ON link_snapshots(repository_id, target_domain, target_id, revision DESC);
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{ContextSection, PlanStep, SectionId, StepId};
+
+    fn store() -> SqliteStore {
+        SqliteStore::open_in_memory("test@host").expect("store opens")
+    }
+
+    fn at(seconds: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(seconds, 0).expect("valid timestamp")
+    }
+
+    #[test]
+    fn saves_and_reads_todos_with_revisions() {
+        let mut store = store();
+        let repository = RepositoryKey::new("repo1");
+        let mut todo = Todo::new(TodoId::new("t1"), "Title", at(0));
+        todo.set_description("Details");
+        let saved = store.save_todo(&repository, todo, None).unwrap();
+        assert_eq!(saved.revision, Revision::FIRST);
+
+        let mut read = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .expect("todo exists");
+        assert_eq!(read.meta.title, "Title");
+        assert_eq!(read.description, "Details");
+
+        read.set_title("Updated");
+        read.set_status(Status::Active);
+        read.meta.touch(at(1));
+        let saved = store
+            .save_todo(&repository, read, Some(Revision::FIRST))
+            .unwrap();
+        assert_eq!(saved.revision.get(), 2);
+        let read = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .expect("todo exists");
+        assert_eq!(read.meta.title, "Updated");
+        assert_eq!(read.meta.status, Status::Active);
+    }
+
+    #[test]
+    fn rejects_stale_revisions_and_invalid_transitions() {
+        let mut store = store();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .save_todo(
+                &repository,
+                Todo::new(TodoId::new("t1"), "Title", at(0)),
+                None,
+            )
+            .unwrap();
+
+        let mut stale = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .expect("todo exists");
+        stale.set_title("Stale");
+        let error = store
+            .save_todo(
+                &repository,
+                stale,
+                Some(Revision::new(2).expect("valid revision")),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            SqliteStoreError::StaleRevision {
+                current: Some(_),
+                ..
+            }
+        ));
+
+        let mut invalid = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .expect("todo exists");
+        invalid.set_status(Status::Completed);
+        invalid.set_verification(Some("ok".to_owned()));
+        invalid.meta.set_completed_at(Some(at(1)));
+        let error = store
+            .save_todo(&repository, invalid, Some(Revision::FIRST))
+            .unwrap_err();
+        assert!(matches!(error, SqliteStoreError::InvalidTransition { .. }));
+    }
+
+    #[test]
+    fn saves_plans_contexts_and_links() {
+        let mut store = store();
+        let repository = RepositoryKey::new("repo1");
+
+        let mut plan = Plan::new(PlanId::new("p1"), "Plan", "Objective", at(0));
+        plan.set_status(Status::Active);
+        plan.meta.set_started_at(Some(at(0)));
+        plan.add_step(PlanStep::new(StepId::new("s1"), "Step", "Do it", at(0)));
+        store.save_plan(&repository, plan, None).unwrap();
+
+        let mut context = ContextTopic::new(TopicId::new("c1"), "Topic", "Description", at(0));
+        context.add_section(ContextSection::new(SectionId::new("s1"), "Heading", "Body"));
+        store.save_context(&repository, context, None).unwrap();
+
+        let source = RecordRef::new(LinkDomain::Plan, "p1");
+        let target = RecordRef::new(LinkDomain::Context, "c1");
+        let link_id = LinkId::derive(&repository, &source, &target, LinkType::References);
+        let link = Link {
+            link_id,
+            revision: Revision::FIRST,
+            status: Status::Active,
+            source: source.clone(),
+            target: target.clone(),
+            link_type: LinkType::References,
+            created_at: at(0),
+            updated_at: at(0),
+            started_at: Some(at(0)),
+            completed_at: None,
+        };
+        store.save_link(&repository, link, None).unwrap();
+
+        let plan = store
+            .plan(&repository, &PlanId::new("p1"))
+            .unwrap()
+            .expect("plan exists");
+        assert_eq!(plan.steps().len(), 1);
+        let context = store
+            .context(&repository, &TopicId::new("c1"))
+            .unwrap()
+            .expect("context exists");
+        assert_eq!(context.sections().len(), 1);
+        assert_eq!(store.links_from(&repository, &source).unwrap().len(), 1);
+        assert_eq!(store.links_to(&repository, &target).unwrap().len(), 1);
+
+        assert_eq!(
+            store
+                .contexts(
+                    &repository,
+                    &RecordFilter {
+                        status: Some(Status::Active),
+                        ..RecordFilter::default()
+                    },
+                )
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            store
+                .contexts(
+                    &repository,
+                    &RecordFilter {
+                        status: Some(Status::Open),
+                        ..RecordFilter::default()
+                    },
+                )
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn lists_and_searches_current_records() {
+        let mut store = store();
+        let repository = RepositoryKey::new("repo1");
+
+        let mut first = Todo::new(TodoId::new("t1"), "Alpha", at(0));
+        first.set_tags(vec!["one".to_owned()]);
+        store.save_todo(&repository, first, None).unwrap();
+        let mut second = Todo::new(TodoId::new("t2"), "Beta", at(0));
+        second.set_tags(vec!["two".to_owned()]);
+        second.set_owner(Some("owner".to_owned()));
+        store.save_todo(&repository, second, None).unwrap();
+
+        assert_eq!(
+            store
+                .todos(&repository, &RecordFilter::default())
+                .unwrap()
+                .len(),
+            2
+        );
+        let tagged = store
+            .todos(
+                &repository,
+                &RecordFilter {
+                    tags: vec!["one".to_owned()],
+                    ..RecordFilter::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(tagged.len(), 1);
+        let owned = store
+            .todos(
+                &repository,
+                &RecordFilter {
+                    owner: Some("owner".to_owned()),
+                    ..RecordFilter::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(owned.len(), 1);
+
+        let hits = store.search(&repository, "alpha", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].record_id, "t1");
+    }
+
+    #[test]
+    fn edits_without_a_status_change_are_allowed() {
+        let mut store = store();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .save_todo(
+                &repository,
+                Todo::new(TodoId::new("t1"), "Title", at(0)),
+                None,
+            )
+            .unwrap();
+
+        let mut todo = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .expect("todo exists");
+        todo.set_title("Edited");
+        todo.meta.touch(at(1));
+        let saved = store
+            .save_todo(&repository, todo, Some(Revision::FIRST))
+            .unwrap();
+
+        assert_eq!(saved.revision.get(), 2);
+        assert_eq!(saved.meta.title, "Edited");
+        assert_eq!(saved.meta.status, Status::Open);
+    }
+
+    #[test]
+    fn removed_records_are_hidden_unless_requested() {
+        let mut store = store();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .save_todo(
+                &repository,
+                Todo::new(TodoId::new("t1"), "Title", at(0)),
+                None,
+            )
+            .unwrap();
+
+        let mut todo = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .expect("todo exists");
+        todo.meta.mark_removed(at(1));
+        store
+            .save_todo(&repository, todo, Some(Revision::FIRST))
+            .unwrap();
+
+        assert!(
+            store
+                .todos(&repository, &RecordFilter::default())
+                .unwrap()
+                .is_empty()
+        );
+        let all = store
+            .todos(
+                &repository,
+                &RecordFilter {
+                    include_removed: true,
+                    ..RecordFilter::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].meta.status, Status::Removed);
+    }
+
+    #[test]
+    fn link_history_tracks_removal_and_re_add() {
+        let mut store = store();
+        let repository = RepositoryKey::new("repo1");
+        let source = RecordRef::plan(&PlanId::new("p1"));
+        let target = RecordRef::todo(&TodoId::new("t1"));
+        let link_id = LinkId::derive(&repository, &source, &target, LinkType::References);
+        let mut link = Link {
+            link_id,
+            revision: Revision::FIRST,
+            status: Status::Active,
+            source: source.clone(),
+            target: target.clone(),
+            link_type: LinkType::References,
+            created_at: at(0),
+            updated_at: at(0),
+            started_at: Some(at(0)),
+            completed_at: None,
+        };
+        store.save_link(&repository, link.clone(), None).unwrap();
+        assert_eq!(store.links_from(&repository, &source).unwrap().len(), 1);
+
+        link.status = Status::Removed;
+        link.updated_at = at(1);
+        link.completed_at = Some(at(1));
+        let removed = store
+            .save_link(&repository, link, Some(Revision::FIRST))
+            .unwrap();
+        assert_eq!(removed.revision.get(), 2);
+        assert!(store.links_from(&repository, &source).unwrap().is_empty());
+        assert!(store.links_to(&repository, &target).unwrap().is_empty());
+
+        let mut restored = removed;
+        restored.status = Status::Active;
+        restored.updated_at = at(2);
+        restored.completed_at = None;
+        let restored = store
+            .save_link(
+                &repository,
+                restored,
+                Some(Revision::new(2).expect("valid revision")),
+            )
+            .unwrap();
+        assert_eq!(restored.revision.get(), 3);
+        assert_eq!(store.links_from(&repository, &source).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn file_backed_store_persists_across_reopen() {
+        let path = std::env::temp_dir().join(format!(
+            "repository-state-store-{}.sqlite3",
+            std::process::id()
+        ));
+        let cleanup = || {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+            let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+        };
+        cleanup();
+
+        let repository = RepositoryKey::new("repo1");
+        {
+            let mut store = SqliteStore::open(&path, "test@host").expect("store opens");
+            store
+                .save_todo(
+                    &repository,
+                    Todo::new(TodoId::new("t1"), "Persisted", at(0)),
+                    None,
+                )
+                .unwrap();
+        }
+        {
+            let store = SqliteStore::open(&path, "test@host").expect("store reopens");
+            let todo = store
+                .todo(&repository, &TodoId::new("t1"))
+                .unwrap()
+                .expect("todo exists");
+            assert_eq!(todo.meta.title, "Persisted");
+        }
+
+        cleanup();
+    }
+
+    #[test]
+    fn change_feed_records_lifecycle_actions() {
+        let mut store = store();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .save_todo(
+                &repository,
+                Todo::new(TodoId::new("t1"), "Title", at(0)),
+                None,
+            )
+            .unwrap();
+
+        let mut todo = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .expect("todo exists");
+        todo.set_title("Edited");
+        todo.meta.touch(at(1));
+        store
+            .save_todo(&repository, todo, Some(Revision::FIRST))
+            .unwrap();
+
+        let mut todo = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .expect("todo exists");
+        todo.set_status(Status::Active);
+        todo.meta.set_started_at(Some(at(2)));
+        todo.meta.touch(at(2));
+        store
+            .save_todo(
+                &repository,
+                todo,
+                Some(Revision::new(2).expect("valid revision")),
+            )
+            .unwrap();
+
+        let mut todo = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .expect("todo exists");
+        todo.meta.mark_removed(at(3));
+        store
+            .save_todo(
+                &repository,
+                todo,
+                Some(Revision::new(3).expect("valid revision")),
+            )
+            .unwrap();
+
+        let mut todo = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .expect("todo exists");
+        todo.set_status(Status::Open);
+        todo.meta.set_completed_at(None);
+        todo.meta.touch(at(4));
+        store
+            .save_todo(
+                &repository,
+                todo,
+                Some(Revision::new(4).expect("valid revision")),
+            )
+            .unwrap();
+
+        let actions: Vec<String> = store
+            .connection
+            .prepare("SELECT action FROM changes ORDER BY change_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            actions,
+            vec!["create", "edit", "start", "remove", "restore"]
+        );
+    }
+}

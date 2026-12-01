@@ -29,6 +29,16 @@ impl LinkDomain {
             Self::Plan => "plan",
         }
     }
+
+    /// Parses a stored text form.
+    pub fn from_text(value: &str) -> Option<Self> {
+        match value {
+            "todo" => Some(Self::Todo),
+            "context" => Some(Self::Context),
+            "plan" => Some(Self::Plan),
+            _ => None,
+        }
+    }
 }
 
 /// Kind of relationship represented by a link.
@@ -49,6 +59,17 @@ impl LinkType {
             Self::InformedBy => "informed_by",
             Self::References => "references",
             Self::Supersedes => "supersedes",
+        }
+    }
+
+    /// Parses a stored text form.
+    pub fn from_text(value: &str) -> Option<Self> {
+        match value {
+            "tracks" => Some(Self::Tracks),
+            "informed_by" => Some(Self::InformedBy),
+            "references" => Some(Self::References),
+            "supersedes" => Some(Self::Supersedes),
+            _ => None,
         }
     }
 
@@ -116,6 +137,11 @@ impl LinkId {
     ///
     /// 24 hex characters is 96 bits, matching the repository key width.
     const HEX_LEN: usize = 24;
+
+    /// Wraps a stored link identifier.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
 
     /// Derives a link ID from its repository and endpoint tuple.
     ///

@@ -541,6 +541,11 @@ include tombstones, filter by status, tags, and owner, and cap the result count.
 Link queries return current live links. Search returns text matches with a
 snippet.
 
+The native `SqliteStore` implements the full trait against the runtime database.
+Each save appends the next snapshot revision, enforces the expected revision and
+the shared transition matrix, and writes one `changes` row in the same
+transaction.
+
 The legacy importer implements the read, list, search, and link methods for its
 in-memory eventlog archive. Its save methods return a read-only error because
 the importer never persists.

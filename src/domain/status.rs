@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 /// Unified lifecycle status for todos, plans, and plan steps.
@@ -18,6 +20,33 @@ pub enum Status {
 }
 
 impl Status {
+    /// Returns the stored text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Open => "open",
+            Self::Active => "active",
+            Self::Blocked => "blocked",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Removed => "removed",
+        }
+    }
+
+    /// Parses a stored text form.
+    pub fn from_text(value: &str) -> Option<Self> {
+        match value {
+            "draft" => Some(Self::Draft),
+            "open" => Some(Self::Open),
+            "active" => Some(Self::Active),
+            "blocked" => Some(Self::Blocked),
+            "completed" => Some(Self::Completed),
+            "cancelled" => Some(Self::Cancelled),
+            "removed" => Some(Self::Removed),
+            _ => None,
+        }
+    }
+
     /// Returns true for statuses that are not tombstones.
     pub const fn is_live(self) -> bool {
         !matches!(self, Self::Removed)
@@ -62,6 +91,12 @@ impl Status {
     }
 }
 
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +115,21 @@ mod tests {
             serde_json::to_string(&Status::Removed).unwrap(),
             "\"removed\""
         );
+    }
+
+    #[test]
+    fn statuses_round_trip_text() {
+        for status in [
+            Status::Draft,
+            Status::Open,
+            Status::Active,
+            Status::Blocked,
+            Status::Completed,
+            Status::Cancelled,
+            Status::Removed,
+        ] {
+            assert_eq!(Status::from_text(status.as_str()), Some(status));
+        }
     }
 
     #[test]

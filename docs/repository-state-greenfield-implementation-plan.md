@@ -122,6 +122,9 @@ snapshots that have no legacy event.
   `foreign_keys`, and `busy_timeout`.
 - Implement ordered migrations in `schema_migrations`.
 - Implement `init` and `validate`.
+- Implement the native `SqliteStore` behind `RecordStore` for exact reads,
+  filtered lists, link queries, text search, and revisioned saves. Saves append a
+  snapshot and a `changes` row in one transaction.
 - Reject a missing database with `state-store-uninitialized` and a newer schema
   with `state-store-schema-too-new`.
 - Test migration rollback and integrity checks.

@@ -1,7 +1,7 @@
 use repo_state_tools::domain::{
     ContextSection, ContextTopic, Link, LinkDomain, LinkIndex, LinkLookup, Plan, PlanId,
-    RecordFilter, RecordInfo, RecordRef, RecordStore, RecordTags, RepositoryKey, Revision,
-    SearchHit, Todo, TodoId, TopicId,
+    RecordFilter, RecordInfo, RecordRef, RecordStore, RepositoryKey, Revision, SearchHit, Todo,
+    TodoId, TopicId,
 };
 
 use crate::archive::ImportedArchive;
@@ -60,8 +60,8 @@ impl RecordStore for ImportedArchive {
             if !record.current || record.repository_key != repository.as_str() {
                 continue;
             }
-            if !matches_filter(&record.record, filter)
-                || !matches_owner(record.record.owner.as_deref(), filter)
+            if !filter.matches(&record.record)
+                || !filter.matches_owner(record.record.owner.as_deref())
             {
                 continue;
             }
@@ -83,8 +83,8 @@ impl RecordStore for ImportedArchive {
             if !record.current || record.repository_key != repository.as_str() {
                 continue;
             }
-            if !matches_filter(&record.record, filter)
-                || !matches_owner(record.record.owner.as_deref(), filter)
+            if !filter.matches(&record.record)
+                || !filter.matches_owner(record.record.owner.as_deref())
             {
                 continue;
             }
@@ -106,7 +106,7 @@ impl RecordStore for ImportedArchive {
             if !record.current || record.repository_key != repository.as_str() {
                 continue;
             }
-            if !matches_filter(&record.record, filter) {
+            if !filter.matches(&record.record) {
                 continue;
             }
             result.push(record.record.clone());
@@ -256,29 +256,6 @@ impl RecordStore for ImportedArchive {
         _expected_revision: Option<Revision>,
     ) -> Result<Link, Self::Error> {
         Err(ImportError::ReadOnly)
-    }
-}
-
-fn matches_filter<T: RecordInfo + RecordTags>(record: &T, filter: &RecordFilter) -> bool {
-    if !filter.include_removed && !record.status().is_live() {
-        return false;
-    }
-    if let Some(status) = filter.status
-        && record.status() != status
-    {
-        return false;
-    }
-    filter
-        .tags
-        .iter()
-        .all(|tag| record.tags().iter().any(|value| value == tag))
-}
-
-fn matches_owner(owner: Option<&str>, filter: &RecordFilter) -> bool {
-    match (&filter.owner, owner) {
-        (None, _) => true,
-        (Some(expected), Some(actual)) => actual == expected,
-        (Some(_), None) => false,
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::domain::{
-    ContextTopic, Link, LinkDomain, Plan, PlanId, RecordRef, RepositoryKey, Revision, Status, Todo,
-    TodoId, TopicId,
+    ContextTopic, Link, LinkDomain, Plan, PlanId, RecordInfo, RecordRef, RecordTags, RepositoryKey,
+    Revision, Status, Todo, TodoId, TopicId,
 };
 
 /// Filter for listing current records.
@@ -16,6 +16,33 @@ pub struct RecordFilter {
     pub include_removed: bool,
     /// Maximum number of records to return.
     pub limit: Option<usize>,
+}
+
+impl RecordFilter {
+    /// Returns true when the record matches the status, tag, and tombstone
+    /// filters.
+    pub fn matches<T: RecordInfo + RecordTags>(&self, record: &T) -> bool {
+        if !self.include_removed && !record.status().is_live() {
+            return false;
+        }
+        if let Some(status) = self.status
+            && record.status() != status
+        {
+            return false;
+        }
+        self.tags
+            .iter()
+            .all(|tag| record.tags().iter().any(|value| value == tag))
+    }
+
+    /// Returns true when the owner matches the filter.
+    pub fn matches_owner(&self, owner: Option<&str>) -> bool {
+        match (&self.owner, owner) {
+            (None, _) => true,
+            (Some(expected), Some(actual)) => actual == expected,
+            (Some(_), None) => false,
+        }
+    }
 }
 
 /// One text search result.
