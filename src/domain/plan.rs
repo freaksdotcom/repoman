@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::impl_record_access;
@@ -37,6 +38,60 @@ pub struct PlanStep {
     pub verification: Option<String>,
 }
 
+impl PlanStep {
+    /// Creates a draft step.
+    pub fn new(
+        id: StepId,
+        title: impl Into<String>,
+        description: impl Into<String>,
+        created_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            meta: RecordMeta {
+                id,
+                title: title.into(),
+                status: Status::Draft,
+                created_at,
+                updated_at: created_at,
+                started_at: None,
+                completed_at: None,
+            },
+            description: description.into(),
+            verification: None,
+        }
+    }
+
+    /// Returns the step instructions.
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// Returns the completion evidence.
+    pub fn verification(&self) -> Option<&str> {
+        self.verification.as_deref()
+    }
+
+    /// Sets the title.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.meta.title = title.into();
+    }
+
+    /// Sets the status without validating the transition.
+    pub fn set_status(&mut self, status: Status) {
+        self.meta.status = status;
+    }
+
+    /// Sets the step instructions.
+    pub fn set_description(&mut self, description: impl Into<String>) {
+        self.description = description.into();
+    }
+
+    /// Sets the completion evidence.
+    pub fn set_verification(&mut self, verification: Option<String>) {
+        self.verification = verification;
+    }
+}
+
 impl_record_access!(PlanStep, StepId);
 
 /// One full revision of a plan record, including its complete ordered step list.
@@ -64,6 +119,163 @@ pub struct Plan {
     pub cancellation_reason: Option<String>,
     /// Evidence recorded when the plan is completed.
     pub verification: Option<String>,
+}
+
+/// In-place constructors and mutators for a plan snapshot.
+///
+/// The command layer validates transitions and appends a changed snapshot as the
+/// next revision with a fresh `updated_at`.
+impl Plan {
+    /// Creates a draft plan at revision 1 with no steps.
+    pub fn new(
+        id: PlanId,
+        title: impl Into<String>,
+        description: impl Into<String>,
+        created_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            meta: RecordMeta {
+                id,
+                title: title.into(),
+                status: Status::Draft,
+                created_at,
+                updated_at: created_at,
+                started_at: None,
+                completed_at: None,
+            },
+            revision: Revision::FIRST,
+            description: description.into(),
+            mode: PlanMode::Explicit,
+            owner: None,
+            steps: Vec::new(),
+            tags: Vec::new(),
+            blocking_reason: None,
+            cancellation_reason: None,
+            verification: None,
+        }
+    }
+
+    /// Creates a draft plan with an explicit mode.
+    pub fn with_mode(
+        id: PlanId,
+        title: impl Into<String>,
+        description: impl Into<String>,
+        mode: PlanMode,
+        created_at: DateTime<Utc>,
+    ) -> Self {
+        let mut plan = Self::new(id, title, description, created_at);
+        plan.set_mode(mode);
+        plan
+    }
+
+    /// Returns the plan's intended outcome.
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// Returns how steps are managed.
+    pub fn mode(&self) -> PlanMode {
+        self.mode
+    }
+
+    /// Returns the stored owner text.
+    pub fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+
+    /// Returns the ordered steps.
+    pub fn steps(&self) -> &[PlanStep] {
+        &self.steps
+    }
+
+    /// Returns the step with `id`, if present.
+    pub fn step(&self, id: &StepId) -> Option<&PlanStep> {
+        self.steps.iter().find(|step| &step.meta.id == id)
+    }
+
+    /// Returns a mutable step with `id`, if present.
+    pub fn step_mut(&mut self, id: &StepId) -> Option<&mut PlanStep> {
+        self.steps.iter_mut().find(|step| &step.meta.id == id)
+    }
+
+    /// Returns the blocking reason.
+    pub fn blocking_reason(&self) -> Option<&str> {
+        self.blocking_reason.as_deref()
+    }
+
+    /// Returns the cancellation reason.
+    pub fn cancellation_reason(&self) -> Option<&str> {
+        self.cancellation_reason.as_deref()
+    }
+
+    /// Returns the completion evidence.
+    pub fn verification(&self) -> Option<&str> {
+        self.verification.as_deref()
+    }
+
+    /// Sets the title.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.meta.title = title.into();
+    }
+
+    /// Sets the status without validating the transition.
+    ///
+    /// The command layer checks [`Status::can_transition_to`] and updates the
+    /// lifecycle timestamps.
+    pub fn set_status(&mut self, status: Status) {
+        self.meta.status = status;
+    }
+
+    /// Sets the intended outcome.
+    pub fn set_description(&mut self, description: impl Into<String>) {
+        self.description = description.into();
+    }
+
+    /// Sets how steps are managed.
+    pub fn set_mode(&mut self, mode: PlanMode) {
+        self.mode = mode;
+    }
+
+    /// Sets the stored owner text.
+    pub fn set_owner(&mut self, owner: Option<String>) {
+        self.owner = owner;
+    }
+
+    /// Replaces the step list.
+    pub fn set_steps(&mut self, steps: Vec<PlanStep>) {
+        self.steps = steps;
+    }
+
+    /// Appends a step.
+    pub fn add_step(&mut self, step: PlanStep) {
+        self.steps.push(step);
+    }
+
+    /// Removes and returns the step with `id`, if present.
+    pub fn remove_step(&mut self, id: &StepId) -> Option<PlanStep> {
+        let index = self.steps.iter().position(|step| &step.meta.id == id)?;
+        Some(self.steps.remove(index))
+    }
+
+    /// Sets the blocking reason.
+    pub fn set_blocking_reason(&mut self, blocking_reason: Option<String>) {
+        self.blocking_reason = blocking_reason;
+    }
+
+    /// Sets the cancellation reason.
+    pub fn set_cancellation_reason(&mut self, cancellation_reason: Option<String>) {
+        self.cancellation_reason = cancellation_reason;
+    }
+
+    /// Sets the completion evidence.
+    pub fn set_verification(&mut self, verification: Option<String>) {
+        self.verification = verification;
+    }
+
+    /// Replaces the tags.
+    pub fn set_tags(&mut self, tags: Vec<String>) {
+        self.tags = tags;
+    }
 }
 
 impl Plan {
@@ -95,7 +307,7 @@ impl RecordTags for Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::RecordInfo;
+    use crate::domain::{RecordInfo, RecordTags};
     use chrono::{DateTime, Utc};
 
     #[test]
@@ -116,5 +328,71 @@ mod tests {
         };
         assert_eq!(step.description, "Detailed instructions.");
         assert_eq!(step.title(), "Short title");
+    }
+
+    #[test]
+    fn plan_step_new_creates_a_draft() {
+        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
+        let step = PlanStep::new(StepId::new("s1"), "Step", "Do the thing", at);
+        assert_eq!(step.meta.status, Status::Draft);
+        assert_eq!(step.meta.created_at, at);
+        assert_eq!(step.meta.updated_at, at);
+        assert_eq!(step.description(), "Do the thing");
+        assert_eq!(step.verification(), None);
+    }
+
+    #[test]
+    fn plan_new_creates_a_draft_with_no_steps() {
+        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
+        let plan = Plan::new(PlanId::new("p1"), "Plan", "Ship it", at);
+        assert_eq!(plan.meta.status, Status::Draft);
+        assert_eq!(plan.revision, Revision::FIRST);
+        assert_eq!(plan.meta.created_at, at);
+        assert_eq!(plan.meta.updated_at, at);
+        assert_eq!(plan.description(), "Ship it");
+        assert_eq!(plan.mode(), PlanMode::Explicit);
+        assert!(plan.steps().is_empty());
+        assert_eq!(plan.owner(), None);
+        assert!(plan.tags().is_empty());
+    }
+
+    #[test]
+    fn plan_with_mode_and_setters_update_fields() {
+        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
+        let mut plan = Plan::with_mode(PlanId::new("p1"), "Plan", "Ship it", PlanMode::Dynamic, at);
+        assert_eq!(plan.mode(), PlanMode::Dynamic);
+
+        plan.set_title("New title");
+        plan.set_status(Status::Active);
+        plan.set_description("New description");
+        plan.set_owner(Some("alice@example.com".to_owned()));
+        plan.set_blocking_reason(Some("blocked".to_owned()));
+        plan.set_cancellation_reason(Some("cancelled".to_owned()));
+        plan.set_verification(Some("verified".to_owned()));
+        plan.set_tags(vec!["release".to_owned()]);
+
+        let step = PlanStep::new(StepId::new("s1"), "Step", "Do it", at);
+        plan.add_step(step);
+        assert_eq!(plan.steps().len(), 1);
+        assert!(plan.step(&StepId::new("s1")).is_some());
+        plan.step_mut(&StepId::new("s1"))
+            .unwrap()
+            .set_status(Status::Active);
+        assert_eq!(
+            plan.step(&StepId::new("s1")).unwrap().meta.status,
+            Status::Active
+        );
+        let removed = plan.remove_step(&StepId::new("s1")).unwrap();
+        assert_eq!(removed.meta.id, StepId::new("s1"));
+        assert!(plan.steps().is_empty());
+
+        assert_eq!(plan.meta.title, "New title");
+        assert_eq!(plan.meta.status, Status::Active);
+        assert_eq!(plan.description(), "New description");
+        assert_eq!(plan.owner(), Some("alice@example.com"));
+        assert_eq!(plan.blocking_reason(), Some("blocked"));
+        assert_eq!(plan.cancellation_reason(), Some("cancelled"));
+        assert_eq!(plan.verification(), Some("verified"));
+        assert_eq!(plan.tags(), ["release"]);
     }
 }
