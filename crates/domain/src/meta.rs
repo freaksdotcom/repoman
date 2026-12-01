@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{Revision, Status};
+use crate::{Revision, Status};
 
 /// Common metadata shared by todos, context topics, plans, and plan steps.
 ///
@@ -186,7 +186,7 @@ impl<Id> RecordTimestamps for RecordMeta<Id> {
 
 macro_rules! impl_record_access {
     ($ty:ty, $id:ty) => {
-        impl $crate::domain::RecordInfo for $ty {
+        impl $crate::RecordInfo for $ty {
             type Id = $id;
 
             fn id(&self) -> &Self::Id {
@@ -197,12 +197,12 @@ macro_rules! impl_record_access {
                 ::std::borrow::Cow::Borrowed(&self.meta.title)
             }
 
-            fn status(&self) -> $crate::domain::Status {
+            fn status(&self) -> $crate::Status {
                 self.meta.status
             }
         }
 
-        impl $crate::domain::RecordTimestamps for $ty {
+        impl $crate::RecordTimestamps for $ty {
             fn created_at(&self) -> ::chrono::DateTime<::chrono::Utc> {
                 self.meta.created_at
             }

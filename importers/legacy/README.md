@@ -34,7 +34,7 @@ followed by the mapped Rust object. With `--json` it emits an array of
 The importer copies the database and any `-wal` and `-shm` sidecars to a temporary directory, reads the copy, and deletes it. This avoids mutating the source and handles WAL databases on read-only filesystems.
 
 The imported archive implements the `RecordStore` trait from
-`repo_state_tools::store` for reads, lists, text search, and link queries. Its
+`repository_state_store` for reads, lists, text search, and link queries. Its
 save methods return a read-only error because persistence goes through the
 native store.
 

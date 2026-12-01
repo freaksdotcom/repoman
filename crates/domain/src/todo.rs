@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::impl_record_access;
-use crate::domain::{RecordMeta, RecordRevision, RecordTags, Revision, Status, TodoId};
+use crate::impl_record_access;
+use crate::{RecordMeta, RecordRevision, RecordTags, Revision, Status, TodoId};
 
 /// One full revision of a todo record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,7 +157,7 @@ impl RecordTags for Todo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{
+    use crate::{
         RecordInfo, RecordLifecycle, RecordRevision, RecordTags, RecordTimestamps, Revision,
         Status, TodoId,
     };

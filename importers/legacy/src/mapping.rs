@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use repo_state_tools::domain::{
+use repository_state_domain::{
     ChangeAction, ContextTopic, LinkDomain, LinkType, Plan, PlanId, PlanMode, PlanStep, Revision,
     Status, StepId, Todo, TodoId, TopicId,
 };

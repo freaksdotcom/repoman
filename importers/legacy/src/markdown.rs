@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use repo_state_tools::domain::{ContextSection, SectionId};
+use repository_state_domain::{ContextSection, SectionId};
 
 #[derive(Debug, Clone)]
 struct FlatSection {

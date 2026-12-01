@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{RepositoryId, RepositoryKey};
+use crate::{RepositoryId, RepositoryKey};
 
 /// One repository row.
 ///

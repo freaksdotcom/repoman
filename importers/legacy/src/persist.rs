@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use repo_state_tools::domain::{LinkDomain, RepositoryKey, Revision};
-use repo_state_tools::store::{ImportChange, ImportSnapshot, ImportSummary, SqliteStore};
+use repository_state_domain::{LinkDomain, RepositoryKey, Revision};
+use repository_state_store::{ImportChange, ImportSnapshot, ImportSummary};
+use repository_state_store_sqlite::SqliteStore;
 use serde::Serialize;
 
 use crate::archive::ImportedArchive;
@@ -112,10 +113,10 @@ fn repository<'a>(
 mod tests {
     use super::*;
     use chrono::{DateTime, Utc};
-    use repo_state_tools::domain::{
+    use repository_state_domain::{
         ChangeAction, Link, LinkDomain, LinkId, LinkType, PlanId, RecordRef, Status, Todo, TodoId,
     };
-    use repo_state_tools::store::RecordStore;
+    use repository_state_store::RecordStore;
 
     use crate::archive::{ImportedChange, ImportedRecord};
 

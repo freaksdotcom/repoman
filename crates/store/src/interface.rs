@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::domain::{
+use repository_state_domain::{
     ContextTopic, Link, LinkDomain, Plan, PlanId, RecordInfo, RecordRef, RecordTags, RepositoryKey,
     Revision, Status, Todo, TodoId, TopicId,
 };

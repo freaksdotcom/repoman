@@ -1,8 +1,8 @@
-use repo_state_tools::domain::{
+use repository_state_domain::{
     ContextSection, ContextTopic, Link, LinkDomain, LinkIndex, LinkLookup, Plan, PlanId,
     RecordInfo, RecordRef, RepositoryKey, Revision, Todo, TodoId, TopicId,
 };
-use repo_state_tools::store::{RecordFilter, RecordStore, SearchHit};
+use repository_state_store::{RecordFilter, RecordStore, SearchHit};
 
 use crate::archive::ImportedArchive;
 use crate::error::ImportError;

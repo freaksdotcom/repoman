@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::domain::{
+use repository_state_domain::{
     ChangeAction, ContextTopic, Link, LinkDomain, Plan, RepositoryKey, Revision, Todo,
 };
 

@@ -1,0 +1,10 @@
+[package]
+name = "repository-state"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+repository-state-domain.workspace = true
+repository-state-store.workspace = true
+repository-state-store-sqlite.workspace = true
+clap.workspace = true

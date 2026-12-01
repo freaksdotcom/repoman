@@ -24,7 +24,8 @@ against a fixture database and the real archive.
 ## Success Criteria
 
 - From `~/src/repo_state_tools/`, `cargo fmt --check`,
-  `cargo clippy --all-targets -- -D warnings`, and `cargo test` pass.
+  `cargo clippy --workspace --all-targets -- -D warnings`, and
+  `cargo test --workspace` pass.
 - `repository-state init` creates the designed schema and current views.
 - `repository-state import-legacy` imports the archive and active palace with
   idempotent re-runs.
@@ -107,14 +108,17 @@ snapshots that have no legacy event.
 
 ### Phase 0: Crate and design alignment
 
-- Work in the existing crate at `~/src/repo_state_tools/`. Name the package
-  `repository-state` so it produces the `repository-state` binary, or add
-  `[[bin]] name = "repository-state"`.
+- Use the workspace at `~/src/repo_state_tools/`. Keep record types in
+  `crates/domain`, store contracts in `crates/store`, the SQLite implementation
+  in `crates/store-sqlite`, the `repository-state` binary in `cli`, and the
+  legacy importer in `importers/legacy`.
+- Keep domain dependencies out of the SQLite crate and keep `rusqlite` out of
+  the domain and store-contract crates.
 - Use `clap`, `rusqlite` with bundled SQLite, `serde`, `serde_json`, `sha2`,
   `hex`, `chrono`, `thiserror`, `sqlite-vec`, and `ureq`.
 - Add the design fields listed above.
 - Add a `README.md` with build and test commands.
-- Run `cargo test` from `~/src/repo_state_tools/`.
+- Run `cargo test --workspace` from `~/src/repo_state_tools/`.
 
 ### Phase 1: Database foundation
 
@@ -618,7 +622,7 @@ commands and loses any writes made only to the new store after cutover.
 
 ## Deliverables
 
-- `~/src/repo_state_tools/` Rust crate and binary.
+- Workspace crates for domain, store, SQLite storage, CLI, and legacy import.
 - Schema migration including `legacy_imports`.
 - Legacy importer and dry-run report.
 - sqlite-vec semantic index, embedding provider, and search command.

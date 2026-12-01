@@ -6,7 +6,7 @@ pub enum ImportError {
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
-    Store(#[from] repo_state_tools::store::SqliteStoreError),
+    Store(#[from] repository_state_store_sqlite::SqliteStoreError),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("io error: {0}")]

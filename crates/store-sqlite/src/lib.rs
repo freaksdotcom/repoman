@@ -14,12 +14,13 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
-use super::import::{ImportChange, ImportSnapshot, ImportSummary};
-use super::{RecordFilter, RecordStore, SearchHit};
-use crate::domain::{
+use repository_state_domain::{
     ChangeAction, ContextSection, ContextTopic, Link, LinkDomain, LinkId, LinkType, Plan, PlanId,
     PlanMode, PlanStep, RecordMeta, RecordRef, RepositoryKey, Revision, StateError, StateErrorCode,
     Status, Todo, TodoId, TopicId,
+};
+use repository_state_store::{
+    ImportChange, ImportSnapshot, ImportSummary, RecordFilter, RecordStore, SearchHit,
 };
 
 pub use vector::{EmbeddingChunkId, StoredEmbeddingChunk};
@@ -1430,7 +1431,7 @@ CREATE INDEX IF NOT EXISTS link_snapshots_target_idx
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{ContextSection, PlanStep, SectionId, StepId};
+    use repository_state_domain::{ContextSection, PlanStep, SectionId, StepId};
 
     fn store() -> SqliteStore {
         SqliteStore::open_in_memory("test@host").expect("store opens")

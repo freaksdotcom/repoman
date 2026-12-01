@@ -1,8 +1,8 @@
 //! Storage-neutral vocabulary for the derived vector index and semantic search.
 //!
-//! SQLite-specific row identifiers and `vec0` encoding belong in
-//! [`crate::store::sqlite::vector`]. These types describe index configuration,
-//! chunk content, maintenance results, and search responses.
+//! SQLite-specific row identifiers and `vec0` encoding belong in the
+//! `repository-state-store-sqlite` crate. These types describe index
+//! configuration, chunk content, maintenance results, and search responses.
 
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{LinkDomain, RepositoryKey, Revision, SectionId, StepId};
+use repository_state_domain::{LinkDomain, RepositoryKey, Revision, SectionId, StepId};
 
 /// Identifier for the context section or plan step that produced a chunk.
 ///

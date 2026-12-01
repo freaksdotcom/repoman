@@ -4,7 +4,7 @@ use std::num::NonZeroI64;
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::vector::EmbeddingChunk;
+use repository_state_store::vector::EmbeddingChunk;
 
 /// SQLite row ID for one embedding chunk.
 ///

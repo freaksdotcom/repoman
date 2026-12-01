@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use repo_state_tools::domain::{
+use repository_state_domain::{
     ChangeAction, ContextTopic, Link, LinkDomain, LinkId, LinkType, Plan, RecordRef, RepositoryKey,
     Revision, Status, Todo,
 };
@@ -720,10 +720,10 @@ fn event_order(event: &LegacyEvent) -> (String, String, i64, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use repo_state_tools::domain::{
+    use repository_state_domain::{
         ChangeAction, LinkIndex, LinkLookup, RecordTags, StepId, TodoId,
     };
-    use repo_state_tools::store::{RecordFilter, RecordStore};
+    use repository_state_store::{RecordFilter, RecordStore};
 
     fn setup() -> Connection {
         let connection = Connection::open_in_memory().unwrap();

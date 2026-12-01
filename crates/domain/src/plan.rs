@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::impl_record_access;
-use crate::domain::{PlanId, RecordMeta, RecordRevision, RecordTags, Revision, Status, StepId};
+use crate::impl_record_access;
+use crate::{PlanId, RecordMeta, RecordRevision, RecordTags, Revision, Status, StepId};
 
 /// How a plan's steps are managed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -301,7 +301,7 @@ impl RecordTags for Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{RecordInfo, RecordTags};
+    use crate::{RecordInfo, RecordTags};
     use chrono::{DateTime, Utc};
 
     #[test]

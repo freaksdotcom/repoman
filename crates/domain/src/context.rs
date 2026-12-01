@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::impl_record_access;
-use crate::domain::{RecordMeta, RecordRevision, RecordTags, Revision, SectionId, Status, TopicId};
+use crate::impl_record_access;
+use crate::{RecordMeta, RecordRevision, RecordTags, Revision, SectionId, Status, TopicId};
 
 /// One section of a context topic.
 ///
@@ -250,7 +250,7 @@ impl RecordTags for ContextTopic {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{RecordLifecycle, RecordRevision, RecordTags, Revision, Status, TopicId};
+    use crate::{RecordLifecycle, RecordRevision, RecordTags, Revision, Status, TopicId};
     use chrono::{DateTime, Utc};
 
     #[test]

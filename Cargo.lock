@@ -360,7 +360,9 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "clap",
- "repo_state_tools",
+ "repository-state-domain",
+ "repository-state-store",
+ "repository-state-store-sqlite",
  "rusqlite",
  "serde",
  "serde_json",
@@ -454,15 +456,46 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
-name = "repo_state_tools"
+name = "repository-state"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "repository-state-domain",
+ "repository-state-store",
+ "repository-state-store-sqlite",
+]
+
+[[package]]
+name = "repository-state-domain"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "hex",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "repository-state-store"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "repository-state-domain",
+ "serde",
+]
+
+[[package]]
+name = "repository-state-store-sqlite"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "repository-state-domain",
+ "repository-state-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 
