@@ -55,7 +55,7 @@ before the importer is implemented.
   tree. The legacy importer parses `content` once into nested sections.
 - `context_topic_snapshots` gains `status` using the shared `Status` set.
 - `sections_json` objects nest `children` and carry `id`, `heading`, and
-  `body_md`.
+  `description`.
 - `plan_snapshots` adds `mode`, `owner`, `blocking_reason`,
   `cancellation_reason`, and `verification`.
 - All snapshot record types use `created_at`, `updated_at`, `started_at`, and
@@ -176,8 +176,8 @@ snapshots that have no legacy event.
 - Map legacy `current` to `active` and legacy `removed` to `removed`.
 - The legacy importer parses Markdown once; the context domain only validates
   section IDs, nesting, and sizes.
-- Derive the topic title from the first H1 or the topic ID. Derive the summary
-  from the first non-heading paragraph, capped at 500 characters.
+- Derive the topic title from the first H1 or the topic ID. Derive the
+  description from the first non-heading paragraph, capped at 500 characters.
 - Test exact content round trips, code fences containing `#`, duplicate
   headings, and section reads.
 
@@ -352,11 +352,11 @@ current archive has no such record.
 | `updated_at` | `updated_at` | Exact |
 | `removed_at` | `completed_at` | When non-null, set status `removed` and use as the terminal time |
 
-Title and summary are derived once at import, not copied:
+Title and description are derived once at import, not copied:
 
 - Title is the first H1 heading, or the topic ID when no H1 exists.
-- Summary is the first non-heading paragraph, whitespace-collapsed and capped at
-  500 characters.
+- Description is the first non-heading paragraph, whitespace-collapsed and
+  capped at 500 characters.
 
 ### Plan mapping
 
@@ -364,7 +364,7 @@ Title and summary are derived once at import, not copied:
 | --- | --- | --- |
 | `id` | `plan_id` | Immutable |
 | `title` | `title` | Exact |
-| `objective` | `objective` | Exact |
+| `objective` | `description` | Exact |
 | `mode` | `mode` | `explicit` or `dynamic` |
 | `status` | `status` | Same status names |
 | `owner` | `owner` | Exact |
@@ -587,7 +587,7 @@ commands and loses any writes made only to the new store after cutover.
 ## Risks and Mitigations
 
 - Content loss in context conversion: parse legacy `content` once into
-  structured sections and preserve each section body exactly.
+  structured sections and preserve each section description exactly.
 - Plan field loss: preserve every legacy plan and step field listed above.
 - Link loss: reconstruct link history from record snapshots in a second pass.
 - Path-key split: replicate legacy key derivation. Adoption fails only on live
