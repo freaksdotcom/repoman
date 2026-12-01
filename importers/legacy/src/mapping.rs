@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use repo_state_tools::domain::{
     ChangeAction, ContextTopic, LinkDomain, LinkType, Plan, PlanId, PlanMode, PlanStep, Revision,
@@ -10,14 +10,14 @@ use crate::archive::LegacyEvent;
 use crate::error::ImportError;
 use crate::markdown;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LegacyLink {
     #[serde(rename = "type")]
     pub link_type: String,
     pub target: LegacyTarget,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LegacyTarget {
     pub kind: String,
     pub id: String,

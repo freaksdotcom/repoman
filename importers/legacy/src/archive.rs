@@ -33,7 +33,44 @@ pub struct LegacyEvent {
 #[derive(Debug, Serialize)]
 pub struct ImportedRecord<T> {
     pub repository_key: String,
+    pub current: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original: Option<OriginalRecord>,
     pub record: T,
+}
+
+/// Original legacy event envelope and body used by `--compare`.
+#[derive(Debug, Clone, Serialize)]
+pub struct OriginalRecord {
+    pub event_id: String,
+    pub event_type: String,
+    pub stream: String,
+    pub correlation_id: Option<String>,
+    pub from_agent: String,
+    pub created_at: String,
+    pub hlc: Option<String>,
+    pub origin_replica: Option<String>,
+    pub origin_seq: Option<i64>,
+    pub metadata: serde_json::Value,
+    pub body: serde_json::Value,
+}
+
+impl OriginalRecord {
+    fn from_event(event: &LegacyEvent, body: serde_json::Value) -> Self {
+        Self {
+            event_id: event.id.clone(),
+            event_type: event.event_type.clone(),
+            stream: event.stream.clone(),
+            correlation_id: event.correlation_id.clone(),
+            from_agent: event.from_agent.clone(),
+            created_at: event.created_at.clone(),
+            hlc: event.hlc.clone(),
+            origin_replica: event.origin_replica.clone(),
+            origin_seq: event.origin_seq,
+            metadata: serde_json::from_str(&event.metadata_json).unwrap_or(serde_json::Value::Null),
+            body,
+        }
+    }
 }
 
 /// In-memory result of reading a legacy archive.
@@ -61,6 +98,13 @@ pub struct Selection {
     pub context: bool,
     pub plan: bool,
     pub link: bool,
+}
+
+/// Options that control how much data the importer builds.
+#[derive(Debug, Clone, Copy)]
+pub struct ImportOptions {
+    pub selection: Selection,
+    pub include_original: bool,
 }
 
 impl Selection {
@@ -186,7 +230,7 @@ struct LatestRecord {
     record_id: String,
     updated_at: DateTime<Utc>,
     links: Vec<LegacyLink>,
-    event_id: String,
+    event: LegacyEvent,
 }
 
 #[derive(Debug, Deserialize)]
@@ -202,7 +246,7 @@ struct BodyId {
 }
 
 /// Reads a palace directory or direct database path into memory.
-pub fn read_path(path: &Path, selection: Selection) -> Result<ImportedArchive, ImportError> {
+pub fn read_path(path: &Path, options: ImportOptions) -> Result<ImportedArchive, ImportError> {
     let db_path = if path.is_dir() {
         path.join("logstream.sqlite3")
     } else {
@@ -210,7 +254,7 @@ pub fn read_path(path: &Path, selection: Selection) -> Result<ImportedArchive, I
     };
     let (_temp, copy) = copy_to_temp(&db_path)?;
     let connection = Connection::open(&copy)?;
-    read_connection(&connection, db_path.display().to_string(), selection)
+    read_connection(&connection, db_path.display().to_string(), options)
 }
 
 struct TempSource {
@@ -249,10 +293,10 @@ fn copy_to_temp(db_path: &Path) -> Result<(TempSource, PathBuf), ImportError> {
 pub fn read_connection(
     connection: &Connection,
     source: String,
-    selection: Selection,
+    options: ImportOptions,
 ) -> Result<ImportedArchive, ImportError> {
     let events = read_events(connection)?;
-    build_archive(events, source, selection)
+    build_archive(events, source, options)
 }
 
 fn read_events(connection: &Connection) -> Result<Vec<LegacyEvent>, ImportError> {
@@ -284,8 +328,9 @@ fn read_events(connection: &Connection) -> Result<Vec<LegacyEvent>, ImportError>
 fn build_archive(
     events: Vec<LegacyEvent>,
     source: String,
-    selection: Selection,
+    options: ImportOptions,
 ) -> Result<ImportedArchive, ImportError> {
+    let selection = options.selection;
     let mut todo_events = 0;
     let mut plan_events = 0;
     let mut context_events = 0;
@@ -340,6 +385,12 @@ fn build_archive(
                 .ok_or_else(|| ImportError::invalid(&event.id, "revision overflow"))?;
             let metadata: EventMetadata = serde_json::from_str(&event.metadata_json)?;
             let occurred_at = mapping::parse_time(&event.created_at, &event.id)?;
+            let original = if options.include_original {
+                let body = serde_json::from_str(&event.body).unwrap_or(serde_json::Value::Null);
+                Some(OriginalRecord::from_event(event, body))
+            } else {
+                None
+            };
             if selected_domain(key.domain, selection) {
                 changes.push(ImportedChange {
                     change_id: 0,
@@ -365,13 +416,15 @@ fn build_archive(
                                 record_id: key.record_id.clone(),
                                 updated_at: todo.meta.updated_at,
                                 links,
-                                event_id: event.id.clone(),
+                                event: event.clone(),
                             },
                         );
                     }
                     if selection.todo {
                         todos.push(ImportedRecord {
                             repository_key: key.repository_key.clone(),
+                            current: index + 1 == total,
+                            original: original.clone(),
                             record: todo,
                         });
                     }
@@ -387,13 +440,15 @@ fn build_archive(
                                 record_id: key.record_id.clone(),
                                 updated_at: context.meta.updated_at,
                                 links,
-                                event_id: event.id.clone(),
+                                event: event.clone(),
                             },
                         );
                     }
                     if selection.context {
                         contexts.push(ImportedRecord {
                             repository_key: key.repository_key.clone(),
+                            current: index + 1 == total,
+                            original: original.clone(),
                             record: context,
                         });
                     }
@@ -409,13 +464,15 @@ fn build_archive(
                                 record_id: key.record_id.clone(),
                                 updated_at: plan.meta.updated_at,
                                 links,
-                                event_id: event.id.clone(),
+                                event: event.clone(),
                             },
                         );
                     }
                     if selection.plan {
                         plans.push(ImportedRecord {
                             repository_key: key.repository_key.clone(),
+                            current: index + 1 == total,
+                            original: original.clone(),
                             record: plan,
                         });
                     }
@@ -435,8 +492,8 @@ fn build_archive(
         let source = RecordRef::new(source_domain, latest.record_id.clone());
         let repository_key = RepositoryKey::new(latest.repository_key.clone());
         for legacy in &latest.links {
-            let target_domain = mapping::link_domain(&legacy.target.kind, &latest.event_id)?;
-            let link_type = mapping::link_type(&legacy.link_type, &latest.event_id)?;
+            let target_domain = mapping::link_domain(&legacy.target.kind, &latest.event.id)?;
+            let link_type = mapping::link_type(&legacy.link_type, &latest.event.id)?;
             let target = RecordRef::new(target_domain, legacy.target.id.clone());
             let link_id = LinkId::derive(&repository_key, &source, &target, link_type);
             if !seen.insert(link_id.clone()) {
@@ -445,6 +502,13 @@ fn build_archive(
             let at = latest.updated_at;
             links.push(ImportedRecord {
                 repository_key: latest.repository_key.clone(),
+                current: true,
+                original: if options.include_original {
+                    let body = serde_json::to_value(legacy).unwrap_or(serde_json::Value::Null);
+                    Some(OriginalRecord::from_event(&latest.event, body))
+                } else {
+                    None
+                },
                 record: Link {
                     link_id,
                     revision: Revision::FIRST,
@@ -569,6 +633,13 @@ mod tests {
         connection
     }
 
+    fn all_options() -> ImportOptions {
+        ImportOptions {
+            selection: Selection::all(),
+            include_original: false,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn insert_event(
         connection: &Connection,
@@ -638,7 +709,7 @@ mod tests {
             &body,
         );
 
-        let archive = read_connection(&connection, "test".to_owned(), Selection::all()).unwrap();
+        let archive = read_connection(&connection, "test".to_owned(), all_options()).unwrap();
         assert_eq!(archive.todos.len(), 1);
         let todo = &archive.todos[0].record;
         assert_eq!(todo.meta.id.as_str(), "t1");
@@ -719,7 +790,7 @@ mod tests {
             &plan_body,
         );
 
-        let archive = read_connection(&connection, "test".to_owned(), Selection::all()).unwrap();
+        let archive = read_connection(&connection, "test".to_owned(), all_options()).unwrap();
         assert_eq!(archive.contexts.len(), 1);
         let context = &archive.contexts[0].record;
         assert_eq!(context.meta.title, "Topic");
@@ -789,11 +860,14 @@ mod tests {
         let archive = read_connection(
             &connection,
             "test".to_owned(),
-            Selection {
-                todo: false,
-                context: true,
-                plan: false,
-                link: false,
+            ImportOptions {
+                selection: Selection {
+                    todo: false,
+                    context: true,
+                    plan: false,
+                    link: false,
+                },
+                include_original: false,
             },
         )
         .unwrap();
@@ -805,5 +879,45 @@ mod tests {
         assert_eq!(archive.changes.len(), 1);
         assert_eq!(archive.changes[0].domain, "context");
         assert_eq!(archive.filter, vec!["context"]);
+    }
+
+    #[test]
+    fn compare_mode_captures_original_bodies() {
+        let connection = setup();
+        let body = serde_json::json!({
+            "id": "t1",
+            "title": "Title",
+            "status": "open",
+            "created_at": "2026-08-14T00:00:00Z",
+            "updated_at": "2026-08-14T01:00:00Z"
+        });
+        insert_event(
+            &connection,
+            "e1",
+            "todo.state",
+            "repo1",
+            "t1",
+            "2026-08-14T00:00:00Z",
+            "add",
+            &body,
+        );
+
+        let archive = read_connection(
+            &connection,
+            "test".to_owned(),
+            ImportOptions {
+                selection: Selection::all(),
+                include_original: true,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(archive.todos.len(), 1);
+        let todo = &archive.todos[0];
+        assert!(todo.current);
+        let original = todo.original.as_ref().unwrap();
+        assert_eq!(original.body["title"], "Title");
+        assert_eq!(original.metadata["repository_key"], "repo1");
+        assert_eq!(original.from_agent, "agent");
     }
 }

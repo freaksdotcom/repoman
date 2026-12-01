@@ -7,6 +7,8 @@ cargo run -p legacy-importer -- --source ~/.mempalace/palace.pre-rebuild-2026110
 cargo run -p legacy-importer -- --source PATH --json
 cargo run -p legacy-importer -- --source PATH --todo
 cargo run -p legacy-importer -- --source PATH --context --plan
+cargo run -p legacy-importer -- --source PATH --context --compare
+cargo run -p legacy-importer -- --source PATH --context --compare --json
 ```
 
 `PATH` may be a palace directory containing `logstream.sqlite3` or a direct database file.
@@ -14,6 +16,10 @@ cargo run -p legacy-importer -- --source PATH --context --plan
 `--todo`, `--context`, `--plan`, and `--link` select one or more record types.
 With none set, every type is included. Changes are filtered to the selected
 record domains.
+
+`--compare` prints each current record's original legacy event metadata and body
+followed by the mapped Rust object. With `--json` it emits an array of
+`{kind, repository_key, original, record}` entries.
 
 The importer copies the database and any `-wal` and `-shm` sidecars to a temporary directory, reads the copy, and deletes it. This avoids mutating the source and handles WAL databases on read-only filesystems.
 

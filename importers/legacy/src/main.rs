@@ -3,17 +3,25 @@ mod error;
 mod mapping;
 mod markdown;
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 use clap::Parser;
+use serde::Serialize;
 
-use crate::archive::{ImportedArchive, Selection};
+use crate::archive::{ImportOptions, ImportedArchive, ImportedRecord, Selection};
 use crate::error::ImportError;
 
 fn main() {
-    if let Err(error) = run() {
-        eprintln!("error: {error}");
-        std::process::exit(1);
+    match run() {
+        Ok(()) => {}
+        // A closed stdout pipe, such as `legacy-importer --json | head`, is a
+        // normal early exit rather than an import failure.
+        Err(ImportError::Io(error)) if error.kind() == io::ErrorKind::BrokenPipe => {}
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "error: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -21,11 +29,17 @@ fn run() -> Result<(), ImportError> {
     let options = Options::parse();
     let selection = options.selection();
     let source = options.source.unwrap_or_else(default_source);
-    let archive = archive::read_path(&source, selection)?;
-    if options.json {
-        println!("{}", serde_json::to_string_pretty(&archive)?);
+    let import_options = ImportOptions {
+        selection,
+        include_original: options.compare,
+    };
+    let archive = archive::read_path(&source, import_options)?;
+    if options.compare {
+        print_compare(&archive, options.json)?;
+    } else if options.json {
+        write_stdout(&serde_json::to_string_pretty(&archive)?)?;
     } else {
-        print_summary(&archive, selection);
+        print_summary(&archive, selection)?;
     }
     Ok(())
 }
@@ -52,6 +66,10 @@ struct Options {
     /// Include links.
     #[arg(long)]
     link: bool,
+    /// Show each current record's original legacy event metadata and body
+    /// followed by the mapped Rust record.
+    #[arg(long)]
+    compare: bool,
 }
 
 impl Options {
@@ -75,40 +93,106 @@ fn default_source() -> PathBuf {
     PathBuf::from(home).join(".mempalace/palace.pre-rebuild-20261105-144627")
 }
 
-fn print_summary(archive: &ImportedArchive, selection: Selection) {
-    println!("source: {}", archive.source);
-    println!(
+fn print_summary(archive: &ImportedArchive, selection: Selection) -> Result<(), ImportError> {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "source: {}", archive.source)?;
+    writeln!(
+        stdout,
         "filter: {}",
         if selection.is_all() {
             "all".to_owned()
         } else {
             selection.labels().join(", ")
         }
-    );
-    println!(
+    )?;
+    writeln!(
+        stdout,
         "events: {} (todo {}, plan {}, context {}, other {})",
         archive.event_count,
         archive.todo_events,
         archive.plan_events,
         archive.context_events,
         archive.other_events
-    );
-    println!("repositories: {}", archive.repositories.len());
-    println!("changes: {}", archive.changes.len());
-    println!(
+    )?;
+    writeln!(stdout, "repositories: {}", archive.repositories.len())?;
+    writeln!(stdout, "changes: {}", archive.changes.len())?;
+    writeln!(
+        stdout,
         "todos: {} snapshots, {} records",
         archive.todos.len(),
         archive.todo_record_count()
-    );
-    println!(
+    )?;
+    writeln!(
+        stdout,
         "plans: {} snapshots, {} records",
         archive.plans.len(),
         archive.plan_record_count()
-    );
-    println!(
+    )?;
+    writeln!(
+        stdout,
         "contexts: {} snapshots, {} records",
         archive.contexts.len(),
         archive.context_record_count()
-    );
-    println!("links: {}", archive.links.len());
+    )?;
+    writeln!(stdout, "links: {}", archive.links.len())?;
+    Ok(())
+}
+
+fn print_compare(archive: &ImportedArchive, json: bool) -> Result<(), ImportError> {
+    if json {
+        let mut entries = Vec::new();
+        append_compare(&mut entries, "todo", &archive.todos)?;
+        append_compare(&mut entries, "context", &archive.contexts)?;
+        append_compare(&mut entries, "plan", &archive.plans)?;
+        append_compare(&mut entries, "link", &archive.links)?;
+        write_stdout(&serde_json::to_string_pretty(&entries)?)?;
+    } else {
+        print_compare_records("todo", &archive.todos)?;
+        print_compare_records("context", &archive.contexts)?;
+        print_compare_records("plan", &archive.plans)?;
+        print_compare_records("link", &archive.links)?;
+    }
+    Ok(())
+}
+
+fn print_compare_records<T: Serialize>(
+    kind: &str,
+    records: &[ImportedRecord<T>],
+) -> Result<(), ImportError> {
+    let mut stdout = io::stdout().lock();
+    for record in records.iter().filter(|record| record.current) {
+        writeln!(stdout, "=== {kind} {} ===", record.repository_key)?;
+        writeln!(stdout, "ORIGINAL:")?;
+        match &record.original {
+            Some(original) => writeln!(stdout, "{}", serde_json::to_string_pretty(original)?)?,
+            None => writeln!(stdout, "<not captured>")?,
+        }
+        writeln!(stdout, "RUST:")?;
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&record.record)?)?;
+        writeln!(stdout)?;
+    }
+    Ok(())
+}
+
+fn write_stdout(text: &str) -> Result<(), ImportError> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(text.as_bytes())?;
+    stdout.write_all(b"\n")?;
+    Ok(())
+}
+
+fn append_compare<T: Serialize>(
+    entries: &mut Vec<serde_json::Value>,
+    kind: &str,
+    records: &[ImportedRecord<T>],
+) -> Result<(), ImportError> {
+    for record in records.iter().filter(|record| record.current) {
+        entries.push(serde_json::json!({
+            "kind": kind,
+            "repository_key": &record.repository_key,
+            "original": record.original.clone(),
+            "record": serde_json::to_value(&record.record)?,
+        }));
+    }
+    Ok(())
 }
