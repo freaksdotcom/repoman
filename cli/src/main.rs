@@ -19,6 +19,10 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
+    /// List records from every known repository.
+    #[arg(long, global = true)]
+    all_repos: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -42,8 +46,11 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
+    if cli.all_repos && cli.repo.is_some() {
+        anyhow::bail!("--repo and --all-repos cannot be combined");
+    }
     match cli.command {
         Command::Diag => diag::run(cli.repo, cli.db, cli.json),
-        Command::Todo(args) => todo::run(cli.repo, cli.db, cli.json, args.command),
+        Command::Todo(args) => todo::run(cli.repo, cli.db, cli.json, cli.all_repos, args.command),
     }
 }

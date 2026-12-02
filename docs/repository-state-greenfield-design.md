@@ -698,8 +698,8 @@ before removal.
 
 All commands accept `--json`. `--repo` selects a repository and defaults to the
 current directory. `--db` selects the database path and defaults to the
-configured state path. `--all-repos` is available only on read commands.
-Mutations accept `--expected-revision` and `--request-id`.
+configured state path. `--all-repos` is a global flag honored by read commands;
+writes reject it. Mutations accept `--expected-revision` and `--request-id`.
 
 ```text
 repository-state diag [--repo PATH] [--db PATH] [--json]
@@ -716,7 +716,7 @@ repository-state index [--all] [--json]
 repository-state reindex [--json]
 repository-state vector status [--json]
 
-repository-state todo [list|read|show] [TASK_ID] [--all-repos] [--status STATUS]...
+repository-state todo [list|read|show] [TASK_ID] [--status STATUS]...
                        [--include-archived] [--tag TAG] [--owner OWNER]
                        [--due-by TIMESTAMP] [--limit N] [--cursor CURSOR]
                        [--fields FIELDS] [--json]

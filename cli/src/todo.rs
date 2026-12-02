@@ -62,9 +62,6 @@ pub enum TodoCommand {
 pub struct ReadArgs {
     /// Exact task ID. Omit to list tasks.
     pub task_id: Option<String>,
-    /// List tasks from every known repository.
-    #[arg(long)]
-    pub all_repos: bool,
     /// Filter by status. Repeat for multiple statuses.
     #[arg(long, value_name = "STATUS")]
     pub status: Vec<String>,
@@ -136,14 +133,20 @@ pub fn run(
     repo: Option<PathBuf>,
     db: Option<PathBuf>,
     json: bool,
+    all_repos: bool,
     command: Option<TodoCommand>,
 ) -> anyhow::Result<()> {
     match command.unwrap_or(TodoCommand::List(ReadArgs::default())) {
-        TodoCommand::List(args) => run_read(repo, db, json, args, OutputMode::Summary),
+        TodoCommand::List(args) => run_read(repo, db, json, all_repos, args, OutputMode::Summary),
         TodoCommand::Read(args) | TodoCommand::Show(args) => {
-            run_read(repo, db, json, args, OutputMode::Full)
+            run_read(repo, db, json, all_repos, args, OutputMode::Full)
         }
-        TodoCommand::Add(args) => run_add(repo, db, json, args),
+        TodoCommand::Add(args) => {
+            if all_repos {
+                bail!("--all-repos is not supported by todo add");
+            }
+            run_add(repo, db, json, args)
+        }
         TodoCommand::Edit(_) => stub("edit"),
         TodoCommand::Claim(_) => stub("claim"),
         TodoCommand::Block(_) => stub("block"),
@@ -166,6 +169,7 @@ fn run_read(
     repo: Option<PathBuf>,
     db: Option<PathBuf>,
     json: bool,
+    all_repos: bool,
     args: ReadArgs,
     mode: OutputMode,
 ) -> anyhow::Result<()> {
@@ -197,20 +201,23 @@ fn run_read(
         .with_context(|| format!("open database {}", database_path.display()))?;
 
     if let Some(task_id) = args.task_id.as_deref() {
+        if all_repos {
+            bail!("--all-repos cannot be used with an exact task read");
+        }
         return read_exact(&store, repo, &args, task_id);
     }
 
-    let entries = load_entries(&store, &database_path, repo, &args)?;
+    let entries = load_entries(&store, &database_path, repo, all_repos)?;
     let entries = filter_entries(entries, &args, due_by);
     let entries = limit_entries(sort_entries(entries), args.limit);
     if json {
         let output = match mode {
-            OutputMode::Summary => summary_json(&entries, args.all_repos)?,
-            OutputMode::Full => records_json(&entries, args.all_repos)?,
+            OutputMode::Summary => summary_json(&entries, all_repos)?,
+            OutputMode::Full => records_json(&entries, all_repos)?,
         };
         write_stdout(&output)?;
     } else {
-        write_stdout(&human_list(&entries, args.all_repos))?;
+        write_stdout(&human_list(&entries, all_repos))?;
     }
     Ok(())
 }
@@ -376,9 +383,6 @@ fn read_exact(
     args: &ReadArgs,
     task_id: &str,
 ) -> anyhow::Result<()> {
-    if args.all_repos {
-        bail!("--all-repos cannot be used with an exact task read");
-    }
     if args.owner.is_some() || args.limit.is_some() {
         bail!("list controls cannot be used with an exact task read");
     }
@@ -425,13 +429,13 @@ fn load_entries(
     store: &SqliteStore,
     database_path: &Path,
     repo: Option<PathBuf>,
-    args: &ReadArgs,
+    all_repos: bool,
 ) -> anyhow::Result<Vec<Entry>> {
     let filter = RecordFilter {
         include_removed: true,
         ..RecordFilter::default()
     };
-    if args.all_repos {
+    if all_repos {
         if repo.is_some() {
             bail!("--repo and --all-repos cannot be combined");
         }
