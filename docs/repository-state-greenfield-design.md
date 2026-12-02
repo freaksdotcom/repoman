@@ -562,7 +562,8 @@ change the derived link title. Store hydration rebuilds stored metadata through
 `RecordMeta::from_parts`.
 
 `RecordTags` exposes tags for todos, context topics, plans, and free-form
-records. Plan steps and links do not carry tags and do not implement it.
+records as a `Tags` newtype over `Vec<String>`. Plan steps and links do not
+carry tags and do not implement it.
 
 `RecordOwner` exposes the assigned owner for todos, plans, and free-form records.
 Plan steps, links, and context topics do not carry an owner and do not implement

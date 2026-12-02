@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{RecordMeta, RecordRevision, RecordTags, Revision, SectionId, Status, TopicId};
+use crate::{RecordMeta, RecordRevision, RecordTags, Revision, SectionId, Status, Tags, TopicId};
 use crate::{impl_record_access, impl_record_meta_mutators};
 
 /// One section of a context topic.
@@ -101,7 +101,7 @@ pub struct ContextTopic {
     /// never rebuilt by parsing a Markdown field.
     sections: Vec<ContextSection>,
     /// Labels used for filtering and grouping.
-    tags: Vec<String>,
+    tags: Tags,
 }
 
 /// In-place constructors and mutators for a context topic snapshot.
@@ -120,7 +120,7 @@ impl ContextTopic {
             meta: RecordMeta::new(id, title, Status::Active, created_at),
             description: description.into(),
             sections: Vec::new(),
-            tags: Vec::new(),
+            tags: Tags::default(),
         }
     }
 
@@ -144,7 +144,7 @@ impl ContextTopic {
         meta: RecordMeta<TopicId>,
         description: impl Into<String>,
         sections: Vec<ContextSection>,
-        tags: Vec<String>,
+        tags: Tags,
     ) -> Self {
         Self {
             meta,
@@ -200,7 +200,7 @@ impl ContextTopic {
     }
 
     /// Replaces the tags.
-    pub fn set_tags(&mut self, tags: Vec<String>) {
+    pub fn set_tags(&mut self, tags: Tags) {
         self.tags = tags;
     }
 }
@@ -254,7 +254,7 @@ impl RecordRevision for ContextTopic {
 }
 
 impl RecordTags for ContextTopic {
-    fn tags(&self) -> &[String] {
+    fn tags(&self) -> &Tags {
         &self.tags
     }
 }
@@ -292,7 +292,7 @@ mod tests {
             ),
             String::new(),
             Vec::new(),
-            Vec::new(),
+            Tags::default(),
         );
         assert!(!topic.is_live());
         assert_eq!(topic.revision(), Revision::FIRST);
@@ -347,7 +347,7 @@ mod tests {
         topic.set_title("New title");
         topic.set_status(Status::Blocked(BlockedState::new()));
         topic.set_description("New summary");
-        topic.set_tags(vec!["ops".to_owned()]);
+        topic.set_tags(Tags::from(vec!["ops".to_owned()]));
         topic.set_sections(vec![ContextSection::new(
             SectionId::new("s1"),
             "Heading",
@@ -357,7 +357,7 @@ mod tests {
         assert_eq!(topic.meta().title(), "New title");
         assert_eq!(topic.meta().status(), &Status::Blocked(BlockedState::new()));
         assert_eq!(topic.description(), "New summary");
-        assert_eq!(topic.tags(), ["ops"]);
+        assert_eq!(topic.tags().as_slice(), ["ops"]);
         assert_eq!(topic.sections().len(), 1);
     }
 

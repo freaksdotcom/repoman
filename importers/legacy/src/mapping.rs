@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use repository_state_domain::{
     BlockReason, BlockedState, ChangeAction, ContextTopic, LinkDomain, LinkType, Plan, PlanId,
-    PlanMode, PlanStep, Revision, Status, StepId, TerminalReason, Todo, TodoId, TopicId,
+    PlanMode, PlanStep, Revision, Status, StepId, Tags, TerminalReason, Todo, TodoId, TopicId,
 };
 
 use crate::archive::LegacyEvent;
@@ -145,7 +145,7 @@ pub fn map_todo(
     todo.set_owner(body.owner);
     todo.set_sort_order(body.order);
     todo.set_verification(body.verification);
-    todo.set_tags(body.tags);
+    todo.set_tags(Tags::from(body.tags));
 
     todo.touch(updated_at);
 
@@ -174,7 +174,7 @@ pub fn map_context(
         &event.id,
     )?);
     topic.set_sections(sections);
-    topic.set_tags(body.tags);
+    topic.set_tags(Tags::from(body.tags));
 
     topic.touch(updated_at);
 
@@ -206,7 +206,7 @@ pub fn map_plan(
     )?);
     plan.set_mode(plan_mode(body.mode.as_deref(), &event.id)?);
     plan.set_owner(body.owner);
-    plan.set_tags(body.tags);
+    plan.set_tags(Tags::from(body.tags));
     plan.set_cancellation_reason(body.cancellation_reason);
     plan.set_verification(body.verification);
     plan.set_started_at(parse_opt_time(body.started_at.as_deref(), &event.id)?);

@@ -1662,7 +1662,9 @@ CREATE INDEX IF NOT EXISTS link_snapshots_target_idx
 #[cfg(test)]
 mod tests {
     use super::*;
-    use repository_state_domain::{ContextSection, PlanStep, RecordLifecycle, SectionId, StepId};
+    use repository_state_domain::{
+        ContextSection, PlanStep, RecordLifecycle, SectionId, StepId, Tags,
+    };
 
     fn store() -> SqliteStore {
         SqliteStore::open_in_memory().expect("store opens")
@@ -1829,10 +1831,10 @@ mod tests {
         let repository = RepositoryKey::new("repo1");
 
         let mut first = Todo::new(TodoId::new("t1"), "Alpha", at(0));
-        first.set_tags(vec!["one".to_owned()]);
+        first.set_tags(Tags::from(vec!["one".to_owned()]));
         store.save_todo(&repository, first, None).unwrap();
         let mut second = Todo::new(TodoId::new("t2"), "Beta", at(0));
-        second.set_tags(vec!["two".to_owned()]);
+        second.set_tags(Tags::from(vec!["two".to_owned()]));
         second.set_owner(Some("owner".to_owned()));
         store.save_todo(&repository, second, None).unwrap();
 

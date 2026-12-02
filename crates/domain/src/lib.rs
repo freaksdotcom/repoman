@@ -16,6 +16,7 @@ mod meta;
 mod plan;
 mod repository;
 mod status;
+mod tags;
 mod todo;
 
 pub use change::ChangeAction;
@@ -36,4 +37,5 @@ pub use meta::{
 pub use plan::{Plan, PlanMode, PlanStep};
 pub use repository::Repository;
 pub use status::{BlockReason, BlockedState, Status, TerminalReason, TerminalState};
+pub use tags::Tags;
 pub use todo::Todo;

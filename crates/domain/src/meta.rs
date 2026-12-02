@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{Revision, Status, TerminalReason, TerminalState};
+use crate::{Revision, Status, Tags, TerminalReason, TerminalState};
 
 /// Common metadata shared by todos, context topics, plans, plan steps, links, and
 /// free-form records.
@@ -242,7 +242,7 @@ impl<Id> RecordRevision for RecordMeta<Id> {
 /// Plan steps and links do not carry tags and do not implement this trait.
 pub trait RecordTags {
     /// Returns the record's tags.
-    fn tags(&self) -> &[String];
+    fn tags(&self) -> &Tags;
 }
 
 /// Owner accessor for records that can be assigned an owner.

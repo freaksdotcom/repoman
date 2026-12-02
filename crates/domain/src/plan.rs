@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    PlanId, RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, StepId,
+    PlanId, RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, StepId, Tags,
 };
 use crate::{impl_record_access, impl_record_meta_mutators};
 
@@ -110,7 +110,7 @@ pub struct Plan {
     /// Ordered steps. The vector order is the plan order.
     pub steps: Vec<PlanStep>,
     /// Labels used for filtering and grouping.
-    pub tags: Vec<String>,
+    pub tags: Tags,
     /// Reason the plan was cancelled.
     pub cancellation_reason: Option<String>,
     /// Evidence recorded when the plan is completed.
@@ -135,7 +135,7 @@ impl Plan {
             mode: PlanMode::Explicit,
             owner: None,
             steps: Vec::new(),
-            tags: Vec::new(),
+            tags: Tags::default(),
             cancellation_reason: None,
             verification: None,
         }
@@ -165,7 +165,7 @@ impl Plan {
         mode: PlanMode,
         owner: Option<String>,
         steps: Vec<PlanStep>,
-        tags: Vec<String>,
+        tags: Tags,
         cancellation_reason: Option<String>,
         verification: Option<String>,
     ) -> Self {
@@ -276,7 +276,7 @@ impl Plan {
     }
 
     /// Replaces the tags.
-    pub fn set_tags(&mut self, tags: Vec<String>) {
+    pub fn set_tags(&mut self, tags: Tags) {
         self.tags = tags;
     }
 
@@ -310,7 +310,7 @@ impl RecordRevision for Plan {
 }
 
 impl RecordTags for Plan {
-    fn tags(&self) -> &[String] {
+    fn tags(&self) -> &Tags {
         &self.tags
     }
 }
@@ -390,7 +390,7 @@ mod tests {
         plan.set_owner(Some("alice@example.com".to_owned()));
         plan.set_cancellation_reason(Some("cancelled".to_owned()));
         plan.set_verification(Some("verified".to_owned()));
-        plan.set_tags(vec!["release".to_owned()]);
+        plan.set_tags(Tags::from(vec!["release".to_owned()]));
 
         let step = PlanStep::new(StepId::new("s1"), "Step", "Do it", at);
         plan.add_step(step);
@@ -418,6 +418,6 @@ mod tests {
         assert_eq!(RecordOwner::owner(&plan), Some("alice@example.com"));
         assert_eq!(plan.cancellation_reason(), Some("cancelled"));
         assert_eq!(plan.verification(), Some("verified"));
-        assert_eq!(plan.tags(), ["release"]);
+        assert_eq!(plan.tags().as_slice(), ["release"]);
     }
 }

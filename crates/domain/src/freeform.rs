@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    FreeformRecordId, RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status,
+    FreeformRecordId, RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, Tags,
 };
 use crate::{impl_record_access, impl_record_meta_mutators};
 
@@ -19,7 +19,7 @@ pub struct FreeformRecord {
     /// Arbitrary JSON body.
     body: Value,
     /// Labels used for filtering and grouping.
-    tags: Vec<String>,
+    tags: Tags,
     /// Stored owner text, if assigned.
     owner: Option<String>,
 }
@@ -35,7 +35,7 @@ impl FreeformRecord {
         Self {
             meta: RecordMeta::new(id, title, Status::Open, created_at),
             body,
-            tags: Vec::new(),
+            tags: Tags::default(),
             owner: None,
         }
     }
@@ -46,7 +46,7 @@ impl FreeformRecord {
     pub fn from_parts(
         meta: RecordMeta<FreeformRecordId>,
         body: Value,
-        tags: Vec<String>,
+        tags: Tags,
         owner: Option<String>,
     ) -> Self {
         Self {
@@ -73,7 +73,7 @@ impl FreeformRecord {
     }
 
     /// Replaces the tags.
-    pub fn set_tags(&mut self, tags: Vec<String>) {
+    pub fn set_tags(&mut self, tags: Tags) {
         self.tags = tags;
     }
 
@@ -98,7 +98,7 @@ impl RecordRevision for FreeformRecord {
 }
 
 impl RecordTags for FreeformRecord {
-    fn tags(&self) -> &[String] {
+    fn tags(&self) -> &Tags {
         &self.tags
     }
 }
@@ -161,13 +161,13 @@ mod tests {
         record.set_body(serde_json::json!({"answer": 43}));
         record.set_title("Renamed");
         record.set_status(Status::Active);
-        record.set_tags(vec!["ops".to_owned()]);
+        record.set_tags(Tags::from(vec!["ops".to_owned()]));
         record.set_owner(Some("alice@example.com".to_owned()));
 
         assert_eq!(record.body(), &serde_json::json!({"answer": 43}));
         assert_eq!(record.meta.title(), "Renamed");
         assert_eq!(record.meta.status(), &Status::Active);
-        assert_eq!(record.tags(), ["ops"]);
+        assert_eq!(record.tags().as_slice(), ["ops"]);
         assert_eq!(record.owner(), Some("alice@example.com"));
         assert_eq!(RecordOwner::owner(&record), Some("alice@example.com"));
     }

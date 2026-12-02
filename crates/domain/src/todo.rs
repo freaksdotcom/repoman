@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, TodoId};
+use crate::{RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, Tags, TodoId};
 use crate::{impl_record_access, impl_record_meta_mutators};
 
 /// One full revision of a todo record.
@@ -19,7 +19,7 @@ pub struct Todo {
     /// Evidence recorded when the todo is completed.
     pub verification: Option<String>,
     /// Labels used for filtering and grouping.
-    pub tags: Vec<String>,
+    pub tags: Tags,
 }
 
 /// In-place constructors and mutators for a todo snapshot.
@@ -35,7 +35,7 @@ impl Todo {
             owner: None,
             sort_order: 0,
             verification: None,
-            tags: Vec::new(),
+            tags: Tags::default(),
         }
     }
 
@@ -60,7 +60,7 @@ impl Todo {
         owner: Option<String>,
         sort_order: i64,
         verification: Option<String>,
-        tags: Vec<String>,
+        tags: Tags,
     ) -> Self {
         Self {
             meta,
@@ -118,7 +118,7 @@ impl Todo {
     }
 
     /// Replaces the tags.
-    pub fn set_tags(&mut self, tags: Vec<String>) {
+    pub fn set_tags(&mut self, tags: Tags) {
         self.tags = tags;
     }
 }
@@ -133,7 +133,7 @@ impl RecordRevision for Todo {
 }
 
 impl RecordTags for Todo {
-    fn tags(&self) -> &[String] {
+    fn tags(&self) -> &Tags {
         &self.tags
     }
 }
@@ -169,7 +169,7 @@ mod tests {
             owner: None,
             sort_order: 0,
             verification: None,
-            tags: vec!["backend".to_owned()],
+            tags: Tags::from(vec!["backend".to_owned()]),
         }
     }
 
@@ -223,7 +223,7 @@ mod tests {
     #[test]
     fn tags_are_accessible_through_the_trait() {
         let todo = open_todo();
-        assert_eq!(todo.tags(), ["backend"]);
+        assert_eq!(todo.tags().as_slice(), ["backend"]);
     }
 
     #[test]
@@ -257,7 +257,7 @@ mod tests {
         todo.set_owner(Some("alice@example.com".to_owned()));
         todo.set_sort_order(5);
         todo.set_verification(Some("tests pass".to_owned()));
-        todo.set_tags(vec!["ops".to_owned()]);
+        todo.set_tags(Tags::from(vec!["ops".to_owned()]));
 
         assert_eq!(todo.meta.title(), "new title");
         assert_eq!(todo.meta.status(), &Status::Active);
@@ -266,6 +266,6 @@ mod tests {
         assert_eq!(RecordOwner::owner(&todo), Some("alice@example.com"));
         assert_eq!(todo.sort_order(), 5);
         assert_eq!(todo.verification(), Some("tests pass"));
-        assert_eq!(todo.tags(), ["ops"]);
+        assert_eq!(todo.tags().as_slice(), ["ops"]);
     }
 }
