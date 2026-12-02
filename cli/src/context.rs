@@ -8,8 +8,8 @@ use anyhow::{Context, anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use repository_state_domain::{
-    ContextSection, ContextTopic, Link, RecordInfo, RecordRef, RecordTags, RepositoryKey, Status,
-    Tags,
+    ContextSection, ContextTopic, Link, RecordInfo, RecordRef, RecordTags, RepositoryKey,
+    SectionId, Status, Tags, TopicId,
 };
 use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
@@ -27,10 +27,12 @@ const HEADINGLESS_WARNING_BYTES: usize = 4 * 1024; // 4 KiB
 pub enum ContextCommand {
     /// List context topic catalog entries.
     List(ListArgs),
-    /// Read one or more complete context topics. Not implemented yet.
-    Read(StubArgs),
-    /// Inspect one context topic. Not implemented yet.
-    Inspect(StubArgs),
+    /// Read one or more context topics or one section.
+    Read(ReadArgs),
+    /// List the sections of one context topic.
+    Sections(SectionsArgs),
+    /// Inspect one complete context topic record.
+    Inspect(InspectArgs),
     /// Validate context history. Not implemented yet.
     Validate(StubArgs),
     /// Create or update a context topic. Not implemented yet.
@@ -62,6 +64,40 @@ pub struct ListArgs {
     pub fields: Option<String>,
 }
 
+/// Arguments for `context read`.
+#[derive(Debug, Args, Default)]
+pub struct ReadArgs {
+    /// Exact topic ID. Repeat to read multiple topics.
+    #[arg(required = true, value_name = "TOPIC_ID")]
+    pub topic_id: Vec<String>,
+    /// Include removed context topics.
+    #[arg(long)]
+    pub include_removed: bool,
+    /// Read one section instead of the complete topic. Requires one topic ID.
+    #[arg(long, value_name = "SECTION_ID")]
+    pub section: Option<String>,
+}
+
+/// Arguments for `context sections`.
+#[derive(Debug, Args)]
+pub struct SectionsArgs {
+    /// Exact topic ID.
+    pub topic_id: String,
+    /// Include removed context topics.
+    #[arg(long)]
+    pub include_removed: bool,
+}
+
+/// Arguments for `context inspect`.
+#[derive(Debug, Args)]
+pub struct InspectArgs {
+    /// Exact topic ID.
+    pub topic_id: String,
+    /// Include removed context topics.
+    #[arg(long)]
+    pub include_removed: bool,
+}
+
 /// Arguments for commands that are parsed but not implemented yet.
 #[derive(Debug, Args)]
 pub struct StubArgs {
@@ -84,8 +120,9 @@ pub fn run(
 ) -> anyhow::Result<()> {
     match command {
         ContextCommand::List(args) => run_list(repo, db, json, all_repos, args),
-        ContextCommand::Read(_) => stub("read"),
-        ContextCommand::Inspect(_) => stub("inspect"),
+        ContextCommand::Read(args) => run_read(repo, db, json, all_repos, args),
+        ContextCommand::Sections(args) => run_sections(repo, db, json, all_repos, args),
+        ContextCommand::Inspect(args) => run_inspect(repo, db, all_repos, args),
         ContextCommand::Validate(_) => stub("validate"),
         ContextCommand::Put(_) => stub("put"),
         ContextCommand::Remove(_) => stub("remove"),
@@ -107,6 +144,18 @@ fn run_list(
     if args.cursor.is_some() || args.fields.is_some() {
         bail!("--cursor and --fields are not implemented yet");
     }
+    let (store, database_path) = open_store(db)?;
+    let entries = load_entries(&store, &database_path, repo, all_repos, &args)?;
+    let entries = limit_entries(sort_entries(entries), args.limit);
+    if json {
+        write_stdout(&entries_json(&store, &entries, all_repos)?)?;
+    } else {
+        write_stdout(&human_list(&entries, all_repos))?;
+    }
+    Ok(())
+}
+
+fn open_store(db: Option<PathBuf>) -> anyhow::Result<(SqliteStore, PathBuf)> {
     let database_path = match db {
         Some(path) => path,
         None => config::default_state_database_path()?,
@@ -119,14 +168,132 @@ fn run_list(
     }
     let store = SqliteStore::open(&database_path)
         .with_context(|| format!("open database {}", database_path.display()))?;
-    let entries = load_entries(&store, &database_path, repo, all_repos, &args)?;
-    let entries = limit_entries(sort_entries(entries), args.limit);
+    Ok((store, database_path))
+}
+
+fn run_read(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    all_repos: bool,
+    args: ReadArgs,
+) -> anyhow::Result<()> {
+    if all_repos {
+        bail!("--all-repos cannot be used with context read");
+    }
+    if args.section.is_some() && args.topic_id.len() != 1 {
+        bail!("--section requires exactly one context topic");
+    }
+    let (store, _) = open_store(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    if let Some(section_id) = args.section.as_deref() {
+        let topic = load_topic(
+            &store,
+            &repository_key,
+            &args.topic_id[0],
+            args.include_removed,
+        )?;
+        let section_id = SectionId::new(section_id);
+        let (section, depth) = find_section_with_depth(topic.sections(), &section_id, 0)
+            .ok_or_else(|| anyhow!("context section not found: {}:{}", topic.id(), section_id))?;
+        let content = render_section(section, depth + 2);
+        if json {
+            let section_read = SectionRead {
+                id: topic.id().as_str().to_owned(),
+                section_id: section.id().as_str().to_owned(),
+                heading: catalog_heading(section, depth),
+                content,
+            };
+            write_stdout(&serde_json::to_string_pretty(&section_read)?)?;
+        } else {
+            write_stdout(&content)?;
+        }
+        return Ok(());
+    }
+
+    let topics = args
+        .topic_id
+        .iter()
+        .map(|topic_id| load_topic(&store, &repository_key, topic_id, args.include_removed))
+        .collect::<anyhow::Result<Vec<_>>>()?;
     if json {
-        write_stdout(&entries_json(&store, &entries, all_repos)?)?;
+        let values = topics
+            .iter()
+            .map(|topic| topic_json(&store, &repository_key, topic))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let value = if values.len() == 1 {
+            values.into_iter().next().expect("one topic value")
+        } else {
+            serde_json::Value::Array(values)
+        };
+        write_stdout(&serde_json::to_string_pretty(&value)?)?;
     } else {
-        write_stdout(&human_list(&entries, all_repos))?;
+        write_stdout(&human_read(&topics))?;
     }
     Ok(())
+}
+
+fn run_inspect(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    all_repos: bool,
+    args: InspectArgs,
+) -> anyhow::Result<()> {
+    if all_repos {
+        bail!("--all-repos cannot be used with context inspect");
+    }
+    let (store, _) = open_store(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let topic = load_topic(
+        &store,
+        &repository_key,
+        &args.topic_id,
+        args.include_removed,
+    )?;
+    let value = topic_json(&store, &repository_key, &topic)?;
+    write_stdout(&serde_json::to_string_pretty(&value)?)
+}
+
+fn run_sections(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    all_repos: bool,
+    args: SectionsArgs,
+) -> anyhow::Result<()> {
+    if all_repos {
+        bail!("--all-repos cannot be used with context sections");
+    }
+    let (store, _) = open_store(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let topic = load_topic(
+        &store,
+        &repository_key,
+        &args.topic_id,
+        args.include_removed,
+    )?;
+    let headings = catalog_headings(topic.sections());
+    if json {
+        write_stdout(&serde_json::to_string_pretty(&headings)?)?;
+    } else {
+        write_stdout(&human_sections(&headings))?;
+    }
+    Ok(())
+}
+
+fn load_topic(
+    store: &SqliteStore,
+    repository: &RepositoryKey,
+    topic_id: &str,
+    include_removed: bool,
+) -> anyhow::Result<ContextTopic> {
+    let topic = store
+        .context(repository, &TopicId::new(topic_id))?
+        .ok_or_else(|| anyhow!("context topic not found: {topic_id}"))?;
+    if !include_removed && topic.status().is_removed() {
+        bail!("context topic not found: {topic_id}");
+    }
+    Ok(topic)
 }
 
 fn load_entries(
@@ -253,6 +420,14 @@ struct CatalogHeading {
     depth: usize,
 }
 
+#[derive(Debug, Serialize)]
+struct SectionRead {
+    id: String,
+    section_id: String,
+    heading: CatalogHeading,
+    content: String,
+}
+
 fn entries_json(store: &SqliteStore, entries: &[Entry], all_repos: bool) -> anyhow::Result<String> {
     let catalogs = entries
         .iter()
@@ -308,6 +483,72 @@ fn catalog_links(links: &[Link]) -> Vec<CatalogLink> {
     links
 }
 
+fn topic_json(
+    store: &SqliteStore,
+    repository: &RepositoryKey,
+    topic: &ContextTopic,
+) -> anyhow::Result<serde_json::Value> {
+    let links = store.links_from(repository, &RecordRef::context(topic.id()))?;
+    let mut value = serde_json::to_value(topic)?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "links".to_owned(),
+            serde_json::to_value(catalog_links(&links))?,
+        );
+    }
+    Ok(value)
+}
+
+fn human_read(topics: &[ContextTopic]) -> String {
+    if topics.len() == 1 {
+        return render_topic(&topics[0]);
+    }
+    let mut output = String::new();
+    for (index, topic) in topics.iter().enumerate() {
+        if index > 0 {
+            output.push('\n');
+        }
+        let _ = writeln!(output, "== {} ==", topic.id());
+        output.push_str(&render_topic(topic));
+    }
+    output
+}
+
+fn render_topic(topic: &ContextTopic) -> String {
+    let mut output = String::new();
+    let _ = writeln!(output, "# {}", topic.title());
+    if !topic.description().trim().is_empty() {
+        output.push('\n');
+        output.push_str(topic.description().trim());
+        output.push('\n');
+    }
+    for section in topic.sections() {
+        output.push('\n');
+        render_section_into(section, 2, &mut output);
+    }
+    output
+}
+
+fn render_section(section: &ContextSection, level: usize) -> String {
+    let mut output = String::new();
+    render_section_into(section, level, &mut output);
+    output
+}
+
+fn render_section_into(section: &ContextSection, level: usize, output: &mut String) {
+    let level = level.clamp(1, 6);
+    let _ = writeln!(output, "{} {}", "#".repeat(level), section.heading());
+    if !section.description().trim().is_empty() {
+        output.push('\n');
+        output.push_str(section.description().trim());
+        output.push('\n');
+    }
+    for child in section.children() {
+        output.push('\n');
+        render_section_into(child, level + 1, output);
+    }
+}
+
 fn catalog_headings(sections: &[ContextSection]) -> Vec<CatalogHeading> {
     let mut headings = Vec::new();
     flatten_headings(sections, 0, &mut headings);
@@ -316,13 +557,33 @@ fn catalog_headings(sections: &[ContextSection]) -> Vec<CatalogHeading> {
 
 fn flatten_headings(sections: &[ContextSection], depth: usize, headings: &mut Vec<CatalogHeading>) {
     for section in sections {
-        headings.push(CatalogHeading {
-            id: section.id().as_str().to_owned(),
-            title: section.heading().to_owned(),
-            depth,
-        });
+        headings.push(catalog_heading(section, depth));
         flatten_headings(section.children(), depth + 1, headings);
     }
+}
+
+fn catalog_heading(section: &ContextSection, depth: usize) -> CatalogHeading {
+    CatalogHeading {
+        id: section.id().as_str().to_owned(),
+        title: section.heading().to_owned(),
+        depth,
+    }
+}
+
+fn find_section_with_depth<'a>(
+    sections: &'a [ContextSection],
+    id: &SectionId,
+    depth: usize,
+) -> Option<(&'a ContextSection, usize)> {
+    for section in sections {
+        if section.id() == id {
+            return Some((section, depth));
+        }
+        if let Some(found) = find_section_with_depth(section.children(), id, depth + 1) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn status_label(status: &Status) -> &'static str {
@@ -450,10 +711,28 @@ fn human_list(entries: &[Entry], all_repos: bool) -> String {
     output
 }
 
+fn human_sections(headings: &[CatalogHeading]) -> String {
+    if headings.is_empty() {
+        return "No sections.\n".to_owned();
+    }
+    let mut output = String::new();
+    for heading in headings {
+        let _ = writeln!(
+            output,
+            "{}{}  {}  {}",
+            "  ".repeat(heading.depth),
+            heading.depth,
+            heading.id,
+            heading.title
+        );
+    }
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use repository_state_domain::{SectionId, TopicId};
+    use repository_state_domain::{LinkType, SectionId, TodoId, TopicId};
 
     fn at(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(seconds, 0).expect("valid timestamp")
@@ -532,6 +811,100 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("s1", "Parent", 0), ("s2", "Child", 1)]
         );
+    }
+
+    #[test]
+    fn human_sections_indent_by_depth() {
+        let mut parent = ContextSection::new(SectionId::new("s1"), "Parent", "");
+        parent.add_child(ContextSection::new(SectionId::new("s2"), "Child", ""));
+        let headings = catalog_headings(&[parent]);
+        assert_eq!(human_sections(&headings), "0  s1  Parent\n  1  s2  Child\n");
+        assert_eq!(human_sections(&[]), "No sections.\n");
+    }
+
+    #[test]
+    fn renders_topic_content_from_the_section_tree() {
+        let mut parent = ContextSection::new(SectionId::new("s1"), "Parent", "Parent body");
+        parent.add_child(ContextSection::new(
+            SectionId::new("s2"),
+            "Child",
+            "Child body",
+        ));
+        let output = render_topic(&topic("Summary", vec![parent]));
+        assert_eq!(
+            output,
+            "# Topic title\n\nSummary\n\n## Parent\n\nParent body\n\n### Child\n\nChild body\n"
+        );
+    }
+
+    #[test]
+    fn section_read_finds_nested_sections_and_renders_their_subtree() {
+        let mut parent = ContextSection::new(SectionId::new("s1"), "Parent", "Parent body");
+        parent.add_child(ContextSection::new(
+            SectionId::new("s2"),
+            "Child",
+            "Child body",
+        ));
+        let sections = vec![parent];
+        let (section, depth) =
+            find_section_with_depth(&sections, &SectionId::new("s2"), 0).expect("section exists");
+        assert_eq!(depth, 1);
+        assert_eq!(
+            render_section(section, depth + 2),
+            "### Child\n\nChild body\n"
+        );
+    }
+
+    #[test]
+    fn multi_topic_read_separates_topics() {
+        let first = ContextTopic::new(TopicId::new("a"), "A", "", at(0));
+        let second = ContextTopic::new(TopicId::new("b"), "B", "", at(0));
+        assert_eq!(
+            human_read(&[first, second]),
+            "== a ==\n# A\n\n== b ==\n# B\n"
+        );
+    }
+
+    #[test]
+    fn record_json_includes_outgoing_links() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let topic = topic("summary", Vec::new());
+        store
+            .save_context(&repository, topic.clone(), None)
+            .expect("save context");
+        store
+            .save_link(
+                &repository,
+                Link::new(
+                    &repository,
+                    RecordRef::context(topic.id()),
+                    RecordRef::todo(&TodoId::new("t1")),
+                    LinkType::References,
+                    at(0),
+                ),
+                None,
+            )
+            .expect("save link");
+
+        let value = topic_json(&store, &repository, &topic).expect("serialize topic");
+        assert_eq!(value["links"][0]["type"], "references");
+        assert_eq!(value["links"][0]["target"]["kind"], "todo");
+        assert_eq!(value["links"][0]["target"]["id"], "t1");
+    }
+
+    #[test]
+    fn load_topic_hides_removed_topics_unless_requested() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let mut removed = topic("summary", Vec::new());
+        removed.mark_removed(at(1));
+        store
+            .save_context(&repository, removed, None)
+            .expect("save removed context");
+
+        assert!(load_topic(&store, &repository, "topic", false).is_err());
+        assert!(load_topic(&store, &repository, "topic", true).is_ok());
     }
 
     #[test]
