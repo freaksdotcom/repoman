@@ -14,8 +14,7 @@ pub struct Todo {
     pub revision: Revision,
     /// Free-form details for the todo.
     pub description: String,
-    /// Stored owner text. New writes normalize through actor identity, but
-    /// legacy imports preserve values such as `root` that are not `user@host`.
+    /// Stored owner text. Legacy imports preserve values such as `root`.
     pub owner: Option<String>,
     /// Relative ordering hint within a list.
     pub sort_order: i64,

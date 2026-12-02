@@ -20,7 +20,6 @@ pub struct LegacyEvent {
     pub event_type: String,
     pub stream: String,
     pub correlation_id: Option<String>,
-    pub from_agent: String,
     pub metadata_json: String,
     pub created_at: String,
     pub hlc: Option<String>,
@@ -46,7 +45,6 @@ pub struct OriginalRecord {
     pub event_type: String,
     pub stream: String,
     pub correlation_id: Option<String>,
-    pub from_agent: String,
     pub created_at: String,
     pub hlc: Option<String>,
     pub origin_replica: Option<String>,
@@ -62,7 +60,6 @@ impl OriginalRecord {
             event_type: event.event_type.clone(),
             stream: event.stream.clone(),
             correlation_id: event.correlation_id.clone(),
-            from_agent: event.from_agent.clone(),
             created_at: event.created_at.clone(),
             hlc: event.hlc.clone(),
             origin_replica: event.origin_replica.clone(),
@@ -151,7 +148,6 @@ pub struct ImportedChange {
     pub record_id: String,
     pub record_revision: u32,
     pub action: ChangeAction,
-    pub actor: String,
     pub occurred_at: DateTime<Utc>,
     pub legacy_event_id: String,
 }
@@ -462,7 +458,7 @@ pub fn read_connection(
 
 fn read_events(connection: &Connection) -> Result<Vec<LegacyEvent>, ImportError> {
     let mut statement = connection.prepare(
-        "SELECT id, type, stream, correlation_id, from_agent, metadata_json, created_at, hlc, origin_replica, origin_seq, body FROM events",
+        "SELECT id, type, stream, correlation_id, metadata_json, created_at, hlc, origin_replica, origin_seq, body FROM events",
     )?;
     let rows = statement.query_map([], |row| {
         Ok(LegacyEvent {
@@ -470,13 +466,12 @@ fn read_events(connection: &Connection) -> Result<Vec<LegacyEvent>, ImportError>
             event_type: row.get(1)?,
             stream: row.get(2)?,
             correlation_id: row.get(3)?,
-            from_agent: row.get(4)?,
-            metadata_json: row.get(5)?,
-            created_at: row.get(6)?,
-            hlc: row.get(7)?,
-            origin_replica: row.get(8)?,
-            origin_seq: row.get(9)?,
-            body: row.get(10)?,
+            metadata_json: row.get(4)?,
+            created_at: row.get(5)?,
+            hlc: row.get(6)?,
+            origin_replica: row.get(7)?,
+            origin_seq: row.get(8)?,
+            body: row.get(9)?,
         })
     })?;
     let mut events = Vec::new();
@@ -561,7 +556,6 @@ fn build_archive(
                     record_id: key.record_id.clone(),
                     record_revision: revision.get(),
                     action: mapping::change_action(metadata.action.as_deref()),
-                    actor: event.from_agent.clone(),
                     occurred_at,
                     legacy_event_id: event.id.clone(),
                 });
@@ -833,7 +827,6 @@ mod tests {
         assert_eq!(archive.changes.len(), 1);
         let change = &archive.changes[0];
         assert_eq!(change.action, ChangeAction::Create);
-        assert_eq!(change.actor, "agent");
         assert_eq!(change.record_revision, 1);
         assert_eq!(change.legacy_event_id, "e1");
     }
@@ -1168,6 +1161,5 @@ mod tests {
         let original = todo.original.as_ref().unwrap();
         assert_eq!(original.body["title"], "Title");
         assert_eq!(original.metadata["repository_key"], "repo1");
-        assert_eq!(original.from_agent, "agent");
     }
 }

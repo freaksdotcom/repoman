@@ -108,8 +108,7 @@ pub struct Plan {
     pub description: String,
     /// Whether steps are curated explicitly or adjusted dynamically.
     pub mode: PlanMode,
-    /// Stored owner text. New writes normalize through actor identity, but
-    /// legacy imports preserve values such as `root` that are not `user@host`.
+    /// Stored owner text. Legacy imports preserve values such as `root`.
     pub owner: Option<String>,
     /// Ordered steps. The vector order is the plan order.
     pub steps: Vec<PlanStep>,

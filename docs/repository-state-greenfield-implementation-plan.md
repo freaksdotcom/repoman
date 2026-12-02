@@ -94,7 +94,7 @@ snapshots that have no legacy event.
 | --- | --- | --- |
 | 0 | Design adjustments and Rust crate at `~/src/repo_state_tools/` | `cargo check` on the crate |
 | 1 | SQLite open, migrations, `init`, `validate` | Schema and integrity tests |
-| 2 | Repository identity, canonical keys, adoption, actor identity | Git and Jujutsu fixture tests |
+| 2 | Repository identity, canonical keys, adoption | Git and Jujutsu fixture tests |
 | 3 | Snapshot engine, current views, revisions, tombstones, requests | Snapshot, stale-revision, and idempotency tests |
 | 4 | Todo domain and CLI | Todo lifecycle and transition tests |
 | 5 | Context domain with structured sections | Section and round-trip tests |
@@ -134,7 +134,7 @@ snapshots that have no legacy event.
   with `state-store-schema-too-new`.
 - Test migration rollback and integrity checks.
 
-### Phase 2: Repository identity and actor
+### Phase 2: Repository identity
 
 - Port repository discovery from the legacy implementation for Git-only,
   colocated Git and Jujutsu, Git-backed Jujutsu, and native Jujutsu.
@@ -144,8 +144,6 @@ snapshots that have no legacy event.
 - Resolve the current origin key and the legacy path key. If only the path-key
   repository exists, adopt it to the origin key. Fail with
   `repository-adoption-conflict` if both keys exist independently.
-- Implement actor resolution: `--actor`, `REPOSITORY_STATE_ACTOR`, then
-  `user@hostname`.
 - Test SSH and HTTPS forms, `.git` suffixes, default ports, worktrees, and path
   fallback adoption.
 
@@ -456,7 +454,7 @@ type stores the section tree directly and never parses Markdown for structure.
 - Emit one `changes` row per link snapshot with `domain='link'`,
   `action='legacy-import-link'`, and the source snapshot timestamp.
 
-### Repository and actor mapping
+### Repository mapping
 
 - Insert one `repositories` row per distinct legacy repository key.
 - Leave `origin_url` null when the legacy key does not prove an origin.
@@ -465,9 +463,6 @@ type stores the section tree directly and never parses Markdown for structure.
 - The importer does not auto-merge cross-key records. It reports them in the
   dry run; the CLI adoption rule handles tombstone-only path keys and fails
   only on live collisions.
-- Preserve the legacy `from_agent` value in imported `changes.actor` even when
-  it does not match the new `user@host` format. New writes use the normalized
-  actor.
 - Use the legacy metadata `action` when present; otherwise use `legacy-import`.
 - Use the legacy event `created_at` as `changes.occurred_at`.
 

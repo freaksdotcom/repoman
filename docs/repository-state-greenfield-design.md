@@ -98,19 +98,6 @@ language-neutral if this decision is revisited.
 - Child rows keep the same `repository_id`, so adoption never rewrites domain
   tables.
 
-## Actor Identity
-
-- Resolution order is `--actor`, then `REPOSITORY_STATE_ACTOR`, then
-  `user@hostname`.
-- The normalized form is `user@host`, with a lowercase host, trimmed
-  whitespace, no control characters, and a 128-character ceiling.
-- New todo and plan owner values use the same normalized identity as actors.
-  Imported legacy owners are stored as text, because legacy values such as
-  `root` are not in `user@host` form.
-- Every `changes` row and request row stores the normalized actor.
-- A write that cannot resolve an actor fails with `state-actor-unresolved`.
-  Read commands do not require an actor.
-
 ## Size Limits
 
 - Titles are limited to 200 characters.
@@ -166,7 +153,6 @@ CREATE TABLE changes (
     record_id TEXT NOT NULL,
     record_revision INTEGER NOT NULL,
     action TEXT NOT NULL,
-    actor TEXT NOT NULL,
     occurred_at TEXT NOT NULL
 );
 
@@ -656,7 +642,7 @@ before removal.
 
 All commands accept `--json`. `--repo` selects a repository and defaults to the
 current directory. `--all-repos` is available only on read commands. Mutations
-accept `--actor`, `--expected-revision`, and `--request-id`.
+accept `--expected-revision` and `--request-id`.
 
 ```text
 repository-state init
@@ -729,7 +715,7 @@ fails with `state-store-uninitialized` when the database is absent.
 - Snapshot history is the edit history. No separate audit table is required.
 - Every revision is retained indefinitely by default. The tool never prunes
   history automatically.
-- `history show RECORD` lists revisions, timestamps, actions, and actors.
+- `history show RECORD` lists revisions, timestamps, and actions.
 - `history prune --keep N --yes` keeps the latest N revisions per record. It
   never removes the current revision and requires the `--yes` confirmation.
 - Pruning is irreversible. `legacy_imports` rows survive pruning, so re-running
@@ -789,7 +775,7 @@ fails with `state-store-uninitialized` when the database is absent.
 Structured errors use a stable code and exit status 2. Examples include
 `state-store-uninitialized`, `state-store-schema-too-new`, `state-store-busy`,
 `state-invalid-record`, `state-stale-revision`, `state-request-conflict`, `state-dangling-link`,
-`state-actor-unresolved`, `state-invalid-transition`, `state-limit-exceeded`,
+`state-invalid-transition`, `state-limit-exceeded`,
 `state-store-io`, `state-import-source-invalid`,
 `state-import-unsupported-schema`, `state-import-conflict`,
 `state-embedding-unconfigured`, `state-embedding-unavailable`,

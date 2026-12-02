@@ -6,7 +6,6 @@
 //! These types perform no I/O; persistence maps them to the SQLite schema and
 //! back.
 
-mod actor;
 mod change;
 mod context;
 mod error;
@@ -18,7 +17,6 @@ mod repository;
 mod status;
 mod todo;
 
-pub use actor::{Actor, ActorError};
 pub use change::ChangeAction;
 pub use context::{ContextSection, ContextTopic};
 pub use error::{StateError, StateErrorCode};

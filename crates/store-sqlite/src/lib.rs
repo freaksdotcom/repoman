@@ -96,15 +96,11 @@ impl From<SqliteStoreError> for StateError {
 /// SQLite-backed repository state store.
 pub struct SqliteStore {
     connection: Connection,
-    actor: String,
 }
 
 impl SqliteStore {
     /// Opens or creates a store at `path`.
-    pub fn open(
-        path: impl AsRef<Path>,
-        actor: impl Into<String>,
-    ) -> Result<Self, SqliteStoreError> {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, SqliteStoreError> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
             #[cfg(unix)]
@@ -128,25 +124,19 @@ impl SqliteStore {
                 std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
             }
         }
-        Self::from_connection(connection, actor)
+        Self::from_connection(connection)
     }
 
     /// Opens an in-memory store for tests.
-    pub fn open_in_memory(actor: impl Into<String>) -> Result<Self, SqliteStoreError> {
-        Self::from_connection(Connection::open_in_memory()?, actor)
+    pub fn open_in_memory() -> Result<Self, SqliteStoreError> {
+        Self::from_connection(Connection::open_in_memory()?)
     }
 
-    fn from_connection(
-        connection: Connection,
-        actor: impl Into<String>,
-    ) -> Result<Self, SqliteStoreError> {
+    fn from_connection(connection: Connection) -> Result<Self, SqliteStoreError> {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let _: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
-        let store = Self {
-            connection,
-            actor: actor.into(),
-        };
+        let store = Self { connection };
         store.ensure_schema()?;
         Ok(store)
     }
@@ -171,7 +161,11 @@ impl SqliteStore {
                     params![SUPPORTED_SCHEMA_VERSION, format_time(Utc::now())],
                 )?;
             }
-            1 => migrate_v1_to_v2(&self.connection)?,
+            1 => {
+                migrate_v1_to_v2(&self.connection)?;
+                migrate_v2_to_v3(&self.connection)?;
+            }
+            2 => migrate_v2_to_v3(&self.connection)?,
             SUPPORTED_SCHEMA_VERSION => self.connection.execute_batch(SCHEMA)?,
             version if version > SUPPORTED_SCHEMA_VERSION => {
                 return Err(SqliteStoreError::SchemaTooNew {
@@ -301,7 +295,6 @@ impl SqliteStore {
                     revision: change.revision,
                     action: change.action.clone(),
                 },
-                change.actor,
                 change.occurred_at,
                 ConflictPolicy::Ignore,
             )?;
@@ -596,7 +589,6 @@ impl RecordStore for SqliteStore {
                 revision: next_revision,
                 action: action_for(previous.as_ref(), &todo.meta.status),
             },
-            &self.actor,
             todo.meta.updated_at,
             ConflictPolicy::Append,
         )?;
@@ -646,7 +638,6 @@ impl RecordStore for SqliteStore {
                 revision: next_revision,
                 action: action_for(previous.as_ref(), &plan.meta.status),
             },
-            &self.actor,
             plan.meta.updated_at,
             ConflictPolicy::Append,
         )?;
@@ -696,7 +687,6 @@ impl RecordStore for SqliteStore {
                 revision: next_revision,
                 action: action_for(previous.as_ref(), &context.meta.status),
             },
-            &self.actor,
             context.meta.updated_at,
             ConflictPolicy::Append,
         )?;
@@ -746,7 +736,6 @@ impl RecordStore for SqliteStore {
                 revision: next_revision,
                 action: link_action(previous.as_ref(), &link.status),
             },
-            &self.actor,
             link.updated_at,
             ConflictPolicy::Append,
         )?;
@@ -755,7 +744,7 @@ impl RecordStore for SqliteStore {
     }
 }
 
-const SUPPORTED_SCHEMA_VERSION: i64 = 2;
+const SUPPORTED_SCHEMA_VERSION: i64 = 3;
 
 fn migrate_v1_to_v2(connection: &Connection) -> Result<(), SqliteStoreError> {
     let transaction = connection.unchecked_transaction()?;
@@ -843,6 +832,26 @@ fn migrate_v1_to_v2(connection: &Connection) -> Result<(), SqliteStoreError> {
          DROP TABLE plan_snapshots_v1;
          DROP TABLE link_snapshots_v1;
          INSERT INTO schema_migrations (version, applied_at) VALUES (2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));",
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn migrate_v2_to_v3(connection: &Connection) -> Result<(), SqliteStoreError> {
+    let transaction = connection.unchecked_transaction()?;
+    let has_actor: bool = transaction.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM pragma_table_info('changes') WHERE name = 'actor'
+        )",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_actor {
+        transaction.execute_batch("ALTER TABLE changes DROP COLUMN actor;")?;
+    }
+    transaction.execute(
+        "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
+        [format_time(Utc::now())],
     )?;
     transaction.commit()?;
     Ok(())
@@ -1463,12 +1472,11 @@ fn insert_change(
     connection: &Connection,
     repository_id: i64,
     entry: ChangeEntry<'_>,
-    actor: &str,
     occurred_at: DateTime<Utc>,
     conflict: ConflictPolicy,
 ) -> Result<bool, SqliteStoreError> {
     let sql = format!(
-        "INSERT INTO changes (repository_id, domain, record_id, record_revision, action, actor, occurred_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7){}",
+        "INSERT INTO changes (repository_id, domain, record_id, record_revision, action, occurred_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6){}",
         conflict.on_conflict("repository_id, domain, record_id, record_revision"),
     );
     let inserted = connection.execute(
@@ -1479,7 +1487,6 @@ fn insert_change(
             entry.record_id,
             entry.revision.get() as i64,
             entry.action.as_str(),
-            actor,
             format_time(occurred_at),
         ],
     )?;
@@ -1549,7 +1556,6 @@ CREATE TABLE IF NOT EXISTS changes (
     record_id TEXT NOT NULL,
     record_revision INTEGER NOT NULL,
     action TEXT NOT NULL,
-    actor TEXT NOT NULL,
     occurred_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS changes_record_revision_uq
@@ -1705,7 +1711,7 @@ mod tests {
     use repository_state_domain::{ContextSection, PlanStep, RecordLifecycle, SectionId, StepId};
 
     fn store() -> SqliteStore {
-        SqliteStore::open_in_memory("test@host").expect("store opens")
+        SqliteStore::open_in_memory().expect("store opens")
     }
 
     fn at(seconds: i64) -> DateTime<Utc> {
@@ -2095,7 +2101,7 @@ mod tests {
 
         let repository = RepositoryKey::new("repo1");
         {
-            let mut store = SqliteStore::open(&path, "test@host").expect("store opens");
+            let mut store = SqliteStore::open(&path).expect("store opens");
             store
                 .save_todo(
                     &repository,
@@ -2105,7 +2111,7 @@ mod tests {
                 .unwrap();
         }
         {
-            let store = SqliteStore::open(&path, "test@host").expect("store reopens");
+            let store = SqliteStore::open(&path).expect("store reopens");
             let todo = store
                 .todo(&repository, &TodoId::new("t1"))
                 .unwrap()
@@ -2225,7 +2231,6 @@ mod tests {
                 record_id: "t1",
                 revision: Revision::FIRST,
                 action: &create,
-                actor: "legacy-agent",
                 occurred_at: at(0),
             },
             ImportChange {
@@ -2234,7 +2239,6 @@ mod tests {
                 record_id: "t1",
                 revision: Revision::new(2).expect("valid revision"),
                 action: &complete,
-                actor: "legacy-agent",
                 occurred_at: at(1),
             },
         ];
@@ -2253,18 +2257,17 @@ mod tests {
         assert_eq!(current.revision.get(), 2);
         assert!(current.meta.status.is_completed());
 
-        let rows: Vec<(String, String, String)> = store
+        let rows: Vec<(String, String)> = store
             .connection
-            .prepare("SELECT action, actor, occurred_at FROM changes ORDER BY change_id")
+            .prepare("SELECT action, occurred_at FROM changes ORDER BY change_id")
             .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(rows[0].0, "create");
         assert_eq!(rows[1].0, "complete");
-        assert_eq!(rows[0].1, "legacy-agent");
-        assert_eq!(rows[0].2, format_time(at(0)));
+        assert_eq!(rows[0].1, format_time(at(0)));
 
         let again = store
             .import(snapshots, changes)
@@ -2442,13 +2445,25 @@ mod tests {
             .unwrap();
 
         migrate_v1_to_v2(&connection).unwrap();
+        migrate_v2_to_v3(&connection).unwrap();
 
         let version: i64 = connection
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
+
+        let has_actor: bool = connection
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pragma_table_info('changes') WHERE name = 'actor'
+                )",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!has_actor);
 
         let todo: (String, Option<String>, Option<String>) = connection
             .query_row(
@@ -2487,5 +2502,57 @@ mod tests {
             )
             .unwrap();
         assert_eq!(link, ("terminal".to_owned(), Some("removed".to_owned())));
+    }
+
+    #[test]
+    fn migrates_v2_changes_without_actor() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );
+                CREATE TABLE changes (
+                    change_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    repository_id INTEGER NOT NULL,
+                    domain TEXT NOT NULL,
+                    record_id TEXT NOT NULL,
+                    record_revision INTEGER NOT NULL,
+                    action TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL
+                );
+                INSERT INTO schema_migrations VALUES (2, '2026-01-01T00:00:00Z');
+                INSERT INTO changes (
+                    repository_id, domain, record_id, record_revision, action, actor, occurred_at
+                ) VALUES (1, 'todo', 't1', 1, 'create', 'agent', '2026-01-01T00:00:00Z');",
+            )
+            .unwrap();
+
+        migrate_v2_to_v3(&connection).unwrap();
+
+        let version: i64 = connection
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, 3);
+        let has_actor: bool = connection
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pragma_table_info('changes') WHERE name = 'actor'
+                )",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!has_actor);
+        let change: (String, String) = connection
+            .query_row("SELECT record_id, action FROM changes", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(change, ("t1".to_owned(), "create".to_owned()));
     }
 }

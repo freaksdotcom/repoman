@@ -63,8 +63,6 @@ pub struct ImportChange<'a> {
     pub revision: Revision,
     /// Action recorded for the change.
     pub action: &'a ChangeAction,
-    /// Actor text from the legacy event.
-    pub actor: &'a str,
     /// Event time in UTC.
     pub occurred_at: DateTime<Utc>,
 }

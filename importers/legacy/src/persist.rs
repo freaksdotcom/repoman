@@ -25,7 +25,7 @@ pub(crate) fn write_archive(
     archive: &ImportedArchive,
     database: &Path,
 ) -> Result<ImportReport, ImportError> {
-    let mut store = SqliteStore::open(database, "legacy-importer@localhost")?;
+    let mut store = SqliteStore::open(database)?;
     let summary = write_archive_to_store(archive, &mut store)?;
     Ok(ImportReport {
         database: database.to_path_buf(),
@@ -90,7 +90,6 @@ pub(crate) fn write_archive_to_store(
             record_id: &change.record_id,
             revision,
             action: &change.action,
-            actor: &change.actor,
             occurred_at: change.occurred_at,
         });
     }
@@ -143,7 +142,6 @@ mod tests {
                 record_id: "t1".to_owned(),
                 record_revision: 1,
                 action: ChangeAction::Create,
-                actor: "legacy-agent".to_owned(),
                 occurred_at: at,
                 legacy_event_id: "e1".to_owned(),
             }],
@@ -182,7 +180,7 @@ mod tests {
                 },
             }],
         };
-        let mut store = SqliteStore::open_in_memory("test@host").expect("store opens");
+        let mut store = SqliteStore::open_in_memory().expect("store opens");
 
         let summary = write_archive_to_store(&archive, &mut store).expect("import succeeds");
 
