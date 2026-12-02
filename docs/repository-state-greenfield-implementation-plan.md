@@ -49,7 +49,7 @@ against a fixture database and the real archive.
 
 ## Design Adjustments for Legacy Fidelity
 
-These fields are in the design document. The schema migration must include them
+These fields are in the design document. The current schema must include them
 before the importer is implemented.
 
 - `context_topic_snapshots.sections_json` is the canonical ordered section
@@ -93,7 +93,7 @@ snapshots that have no legacy event.
 | Phase | Deliverable | Verification |
 | --- | --- | --- |
 | 0 | Design adjustments and Rust crate at `~/src/repo_state_tools/` | `cargo check` on the crate |
-| 1 | SQLite open, migrations, `init`, `validate` | Schema and integrity tests |
+| 1 | SQLite open, `init`, `validate` | Schema and integrity tests |
 | 2 | Repository identity, canonical keys, adoption | Git and Jujutsu fixture tests |
 | 3 | Snapshot engine, current views, revisions, tombstones, requests | Snapshot, stale-revision, and idempotency tests |
 | 4 | Todo domain and CLI | Todo lifecycle and transition tests |
@@ -125,14 +125,12 @@ snapshots that have no legacy event.
 
 - Implement configuration resolution, database open, permissions, WAL,
   `foreign_keys`, and `busy_timeout`.
-- Implement ordered migrations in `schema_migrations`.
 - Implement `init` and `validate`.
 - Implement the native `SqliteStore` behind `RecordStore` for exact reads,
   filtered lists, link queries, text search, and revisioned saves. Saves append a
   snapshot and a `changes` row in one transaction.
-- Reject a missing database with `state-store-uninitialized` and a newer schema
-  with `state-store-schema-too-new`.
-- Test migration rollback and integrity checks.
+- Reject a missing database with `state-store-uninitialized`.
+- Test schema creation and integrity checks.
 
 ### Phase 2: Repository identity
 
@@ -278,7 +276,7 @@ snapshots that have no legacy event.
 - Update `AGENTS.md`, `repository-state-workflows.md`, and the todo, context,
   and plans skills to name the new binary as the source of truth.
 - Document the legacy import runbook and rollback procedure.
-- Add `--version` and a schema compatibility report.
+- Add `--version`.
 
 ### Phase 13: Cutover, post-import indexing, and rollback rehearsal
 
@@ -621,7 +619,7 @@ commands and loses any writes made only to the new store after cutover.
 ## Deliverables
 
 - Workspace crates for domain, store, SQLite storage, CLI, and legacy import.
-- Schema migration including `legacy_imports`.
+- Current schema including `legacy_imports`.
 - Legacy importer and dry-run report.
 - sqlite-vec semantic index, embedding provider, and search command.
 - Post-import indexing runbook and search verification.

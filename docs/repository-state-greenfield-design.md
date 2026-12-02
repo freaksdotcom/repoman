@@ -12,7 +12,7 @@ Deletions append tombstone snapshots. A global change index provides ordering an
 change feeds. A sqlite-vec index provides semantic discovery over current text.
 
 The implementation is a single Rust binary. It owns its SQLite schema,
-migrations, validation, and CLI. It does not use MemPalace or an external event
+validation, and CLI. It does not use MemPalace or an external event
 log. State stays local. Semantic indexing may call a configured embedding
 endpoint, but no repository-state server or remote database is required.
 
@@ -25,10 +25,10 @@ makes status and ID types explicit, and gives predictable startup and concurrenc
 behavior for a CLI invoked many times per session.
 
 Python was considered for faster iteration and existing tooling, but rejected.
-The persistence layer is a long-lived state boundary with schema migrations and
-concurrent writers, and the Python runtime and dependency surface are a recurring
-source of environment drift. The data model and JSON contract remain
-language-neutral if this decision is revisited.
+The persistence layer is a long-lived state boundary with concurrent writers,
+and the Python runtime and dependency surface are a recurring source of
+environment drift. The data model and JSON contract remain language-neutral if
+this decision is revisited.
 
 ## Goals
 
@@ -41,7 +41,6 @@ language-neutral if this decision is revisited.
 - Idempotent retries for mutations through caller-supplied request IDs.
 - Exact reads, filtered lists, and bounded bootstrap responses.
 - Semantic search over current records through sqlite-vec.
-- Explicit schema migrations with fail-closed version checks.
 - Safe concurrent access from multiple local processes.
 
 ## Non-Goals
@@ -121,11 +120,6 @@ language-neutral if this decision is revisited.
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
-
-CREATE TABLE schema_migrations (
-    version INTEGER PRIMARY KEY,
-    applied_at TEXT NOT NULL
-);
 
 CREATE TABLE repositories (
     repository_id INTEGER PRIMARY KEY,
@@ -768,27 +762,21 @@ fails with `state-store-uninitialized` when the database is absent.
 - `repository-state backup` uses the SQLite backup API and includes WAL state.
 - `repository-state restore` replaces the database after verifying its schema
   and integrity.
-- A backup is taken before any schema migration and before history pruning.
+- A backup is taken before history pruning.
 
-## Schema Migrations
+## Schema Initialization
 
-- Migrations are ordered SQL statements embedded in the binary.
-- Each migration records its version and timestamp in `schema_migrations`.
-- Migrations run in ascending order, one transaction per version, after a
-  backup.
-- A database with a newer schema than the binary supports fails with
-  `state-store-schema-too-new`.
-- A failed migration rolls back and leaves the previous schema intact.
+- The binary creates the current schema directly with idempotent SQL.
+- Schema compatibility is not preserved during development. An incompatible
+  local database must be deleted and recreated.
 - `init` and the first `index` ensure `vec_chunks` exists with the configured
-  dimension. A dimension or model change requires `reindex`; no migration
-  silently rewrites the vector dimension.
+  dimension. A dimension or model change requires `reindex`.
 
 ## Validation and Failure Behavior
 
 `repository-state validate` checks:
 
 - SQLite `integrity_check` and `foreign_key_check`.
-- Schema version compatibility.
 - Exactly one highest revision per record.
 - Positive, unique revisions per record.
 - Tombstones: every record type has status `terminal`, a terminal reason, and a
@@ -809,7 +797,7 @@ fails with `state-store-uninitialized` when the database is absent.
   record_revision)`.
 
 Structured errors use a stable code and exit status 2. Examples include
-`state-store-uninitialized`, `state-store-schema-too-new`, `state-store-busy`,
+`state-store-uninitialized`, `state-store-busy`,
 `state-invalid-record`, `state-stale-revision`, `state-request-conflict`, `state-dangling-link`,
 `state-invalid-transition`, `state-limit-exceeded`,
 `state-store-io`, `state-import-source-invalid`,
@@ -866,7 +854,6 @@ Structured errors use a stable code and exit status 2. Examples include
 - Boundary tests for every size limit, including one byte or one item over.
 - Transition tests for every allowed edge and representative rejected edges in
   each domain.
-- Migration tests from every supported version, including a failed migration.
 - Bootstrap tests for owner filtering, scheduling, bounds, and
   `--changed-since`.
 - Link and tag integrity tests, including dangling targets.

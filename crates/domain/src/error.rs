@@ -11,7 +11,6 @@ use thiserror::Error;
 #[serde(rename_all = "kebab-case")]
 pub enum StateErrorCode {
     StateStoreUninitialized,
-    StateStoreSchemaTooNew,
     StateStoreBusy,
     StateStoreIo,
     StateInvalidRecord,
@@ -36,7 +35,6 @@ impl StateErrorCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::StateStoreUninitialized => "state-store-uninitialized",
-            Self::StateStoreSchemaTooNew => "state-store-schema-too-new",
             Self::StateStoreBusy => "state-store-busy",
             Self::StateStoreIo => "state-store-io",
             Self::StateInvalidRecord => "state-invalid-record",
@@ -99,7 +97,6 @@ mod tests {
     fn every_code_serializes_as_its_text() {
         let codes = [
             StateErrorCode::StateStoreUninitialized,
-            StateErrorCode::StateStoreSchemaTooNew,
             StateErrorCode::StateStoreBusy,
             StateErrorCode::StateStoreIo,
             StateErrorCode::StateInvalidRecord,
