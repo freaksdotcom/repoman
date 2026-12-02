@@ -131,7 +131,7 @@ pub fn map_todo(
     let review_after = parse_opt_time(body.review_after.as_deref(), &event.id)?;
 
     let mut todo = Todo::new(TodoId::new(body.id), body.title, created_at);
-    todo.meta.set_revision(revision);
+    todo.set_revision(revision);
     todo.set_status(todo_status(
         &body.status,
         completed_at,
@@ -147,7 +147,7 @@ pub fn map_todo(
     todo.set_verification(body.verification);
     todo.set_tags(body.tags);
 
-    todo.meta.touch(updated_at);
+    todo.touch(updated_at);
 
     Ok((todo, body.links))
 }
@@ -166,7 +166,7 @@ pub fn map_context(
     let sections = markdown::parse_sections(&body.content, &title);
 
     let mut topic = ContextTopic::new(TopicId::new(body.id), title, description, created_at);
-    topic.meta.set_revision(revision);
+    topic.set_revision(revision);
     topic.set_status(context_status(
         &body.status,
         updated_at,
@@ -176,7 +176,7 @@ pub fn map_context(
     topic.set_sections(sections);
     topic.set_tags(body.tags);
 
-    topic.meta.touch(updated_at);
+    topic.touch(updated_at);
 
     Ok((topic, body.links))
 }
@@ -209,9 +209,8 @@ pub fn map_plan(
     plan.set_tags(body.tags);
     plan.set_cancellation_reason(body.cancellation_reason);
     plan.set_verification(body.verification);
-    plan.meta
-        .set_started_at(parse_opt_time(body.started_at.as_deref(), &event.id)?);
-    plan.meta.touch(updated_at);
+    plan.set_started_at(parse_opt_time(body.started_at.as_deref(), &event.id)?);
+    plan.touch(updated_at);
 
     let steps = map_steps(&body.steps, created_at, &event.id)?;
     plan.set_steps(steps);
@@ -302,10 +301,8 @@ fn map_steps(
             event_id,
         )?);
         mapped.set_verification(step.verification.clone());
-        mapped
-            .meta
-            .set_started_at(parse_opt_time(step.started_at.as_deref(), event_id)?);
-        mapped.meta.touch(updated_at);
+        mapped.set_started_at(parse_opt_time(step.started_at.as_deref(), event_id)?);
+        mapped.touch(updated_at);
         mapped_steps.push(mapped);
     }
     Ok(mapped_steps)

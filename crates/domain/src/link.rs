@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     PlanId, RecordMeta, RecordRevision, RepositoryKey, Revision, Status, TodoId, TopicId,
-    impl_record_access,
+    impl_record_access, impl_record_meta_mutators,
 };
 
 /// Domain of one endpoint of a link.
@@ -233,14 +233,6 @@ impl Link {
         self.meta.id()
     }
 
-    /// Returns the shared metadata.
-    ///
-    /// The metadata is read-only here because the title is derived from the
-    /// endpoints and link type. Lifecycle changes use the mutators below.
-    pub fn meta(&self) -> &RecordMeta<LinkId> {
-        &self.meta
-    }
-
     /// Returns the source endpoint.
     pub fn source(&self) -> &RecordRef {
         &self.source
@@ -274,26 +266,6 @@ impl Link {
         self.refresh_title();
     }
 
-    /// Sets the snapshot revision.
-    pub fn set_revision(&mut self, revision: Revision) {
-        self.meta.set_revision(revision);
-    }
-
-    /// Sets the status without validating the transition.
-    pub fn set_status(&mut self, status: Status) {
-        self.meta.set_status(status);
-    }
-
-    /// Marks the link as edited at `at`.
-    pub fn touch(&mut self, at: DateTime<Utc>) {
-        self.meta.touch(at);
-    }
-
-    /// Sets the start time.
-    pub fn set_started_at(&mut self, at: Option<DateTime<Utc>>) {
-        self.meta.set_started_at(at);
-    }
-
     fn refresh_title(&mut self) {
         self.meta
             .set_title(link_title(&self.source, &self.target, self.link_type));
@@ -312,6 +284,7 @@ fn link_title(source: &RecordRef, target: &RecordRef, link_type: LinkType) -> St
 }
 
 impl_record_access!(Link, LinkId);
+impl_record_meta_mutators!(Link, LinkId);
 
 impl RecordRevision for Link {
     fn revision(&self) -> Revision {

@@ -17,7 +17,7 @@ impl RecordStore for ImportedArchive {
             .find(|record| {
                 record.current
                     && record.repository_key == repository.as_str()
-                    && record.record.meta.id() == id
+                    && record.record.meta().id() == id
             })
             .map(|record| record.record.clone()))
     }
@@ -29,7 +29,7 @@ impl RecordStore for ImportedArchive {
             .find(|record| {
                 record.current
                     && record.repository_key == repository.as_str()
-                    && record.record.meta.id() == id
+                    && record.record.meta().id() == id
             })
             .map(|record| record.record.clone()))
     }
@@ -45,7 +45,7 @@ impl RecordStore for ImportedArchive {
             .find(|record| {
                 record.current
                     && record.repository_key == repository.as_str()
-                    && record.record.meta.id() == id
+                    && record.record.meta().id() == id
             })
             .map(|record| record.record.clone()))
     }
@@ -156,15 +156,15 @@ impl RecordStore for ImportedArchive {
             }
             let text = format!(
                 "{} {}",
-                record.record.meta.title(),
+                record.record.meta().title(),
                 record.record.description
             );
             if let Some(snippet) = snippet(&text, &needle) {
                 hits.push(SearchHit {
                     domain: LinkDomain::Todo,
-                    record_id: record.record.meta.id().as_str().to_owned(),
-                    title: record.record.meta.title().to_owned(),
-                    revision: record.record.meta.revision(),
+                    record_id: record.record.meta().id().as_str().to_owned(),
+                    title: record.record.meta().title().to_owned(),
+                    revision: record.record.meta().revision(),
                     snippet,
                 });
                 if hits.len() >= limit {
@@ -181,21 +181,21 @@ impl RecordStore for ImportedArchive {
             }
             let mut text = format!(
                 "{} {}",
-                record.record.meta.title(),
+                record.record.meta().title(),
                 record.record.description
             );
             for step in &record.record.steps {
                 text.push(' ');
-                text.push_str(step.meta.title());
+                text.push_str(step.meta().title());
                 text.push(' ');
                 text.push_str(&step.description);
             }
             if let Some(snippet) = snippet(&text, &needle) {
                 hits.push(SearchHit {
                     domain: LinkDomain::Plan,
-                    record_id: record.record.meta.id().as_str().to_owned(),
-                    title: record.record.meta.title().to_owned(),
-                    revision: record.record.meta.revision(),
+                    record_id: record.record.meta().id().as_str().to_owned(),
+                    title: record.record.meta().title().to_owned(),
+                    revision: record.record.meta().revision(),
                     snippet,
                 });
                 if hits.len() >= limit {
@@ -212,18 +212,18 @@ impl RecordStore for ImportedArchive {
             }
             let mut text = format!(
                 "{} {}",
-                record.record.meta.title(),
-                record.record.description
+                record.record.meta().title(),
+                record.record.description()
             );
-            for section in &record.record.sections {
+            for section in record.record.sections() {
                 collect_section_text(section, &mut text);
             }
             if let Some(snippet) = snippet(&text, &needle) {
                 hits.push(SearchHit {
                     domain: LinkDomain::Context,
-                    record_id: record.record.meta.id().as_str().to_owned(),
-                    title: record.record.meta.title().to_owned(),
-                    revision: record.record.meta.revision(),
+                    record_id: record.record.meta().id().as_str().to_owned(),
+                    title: record.record.meta().title().to_owned(),
+                    revision: record.record.meta().revision(),
                     snippet,
                 });
                 if hits.len() >= limit {
@@ -297,10 +297,10 @@ fn snippet(text: &str, needle: &str) -> Option<String> {
 
 fn collect_section_text(section: &ContextSection, text: &mut String) {
     text.push(' ');
-    text.push_str(&section.heading);
+    text.push_str(section.heading());
     text.push(' ');
-    text.push_str(&section.description);
-    for child in &section.children {
+    text.push_str(section.description());
+    for child in section.children() {
         collect_section_text(child, text);
     }
 }

@@ -233,7 +233,7 @@ mod tests {
     fn no_headings_produces_content_section() {
         let sections = parse_sections("plain text", "Title");
         assert_eq!(sections.len(), 1);
-        assert_eq!(sections[0].id, SectionId::new("content"));
+        assert_eq!(sections[0].id(), &SectionId::new("content"));
         assert_eq!(sections[0].heading(), "Title");
         assert_eq!(sections[0].description(), "plain text");
     }
@@ -242,8 +242,8 @@ mod tests {
     fn duplicate_headings_get_unique_ids() {
         let content = "# Same\n\none\n\n# Same\n\ntwo\n";
         let sections = parse_sections(content, "Title");
-        assert_eq!(sections[0].id, SectionId::new("same"));
-        assert_eq!(sections[1].id, SectionId::new("same-2"));
+        assert_eq!(sections[0].id(), &SectionId::new("same"));
+        assert_eq!(sections[1].id(), &SectionId::new("same-2"));
     }
 
     #[test]

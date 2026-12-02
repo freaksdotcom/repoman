@@ -2,10 +2,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::impl_record_access;
 use crate::{
     FreeformRecordId, RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status,
 };
+use crate::{impl_record_access, impl_record_meta_mutators};
 
 /// One full revision of a free-form record.
 ///
@@ -15,7 +15,7 @@ use crate::{
 pub struct FreeformRecord {
     /// Shared identity, revision, title, status, and timestamps.
     #[serde(flatten)]
-    pub meta: RecordMeta<FreeformRecordId>,
+    meta: RecordMeta<FreeformRecordId>,
     /// Arbitrary JSON body.
     pub body: Value,
     /// Labels used for filtering and grouping.
@@ -40,6 +40,23 @@ impl FreeformRecord {
         }
     }
 
+    /// Rebuilds a free-form record from a stored snapshot.
+    ///
+    /// Use [`Self::new`] and the mutators for normal construction.
+    pub fn from_parts(
+        meta: RecordMeta<FreeformRecordId>,
+        body: Value,
+        tags: Vec<String>,
+        owner: Option<String>,
+    ) -> Self {
+        Self {
+            meta,
+            body,
+            tags,
+            owner,
+        }
+    }
+
     /// Returns the JSON body.
     pub fn body(&self) -> &Value {
         &self.body
@@ -53,11 +70,6 @@ impl FreeformRecord {
     /// Sets the title.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.meta.set_title(title);
-    }
-
-    /// Sets the status without validating the transition.
-    pub fn set_status(&mut self, status: Status) {
-        self.meta.set_status(status);
     }
 
     /// Replaces the tags.
@@ -77,6 +89,7 @@ impl FreeformRecord {
 }
 
 impl_record_access!(FreeformRecord, FreeformRecordId);
+impl_record_meta_mutators!(FreeformRecord, FreeformRecordId);
 
 impl RecordRevision for FreeformRecord {
     fn revision(&self) -> Revision {

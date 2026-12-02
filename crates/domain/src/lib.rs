@@ -28,6 +28,7 @@ pub use id::{
 };
 pub use link::{Link, LinkDomain, LinkId, LinkIndex, LinkLookup, LinkType, RecordRef};
 pub(crate) use meta::impl_record_access;
+pub(crate) use meta::impl_record_meta_mutators;
 pub use meta::{
     RecordInfo, RecordLifecycle, RecordMeta, RecordOwner, RecordRevision, RecordTags,
     RecordTimestamps,

@@ -177,7 +177,7 @@ impl ImportedArchive {
             .map(|record| {
                 (
                     record.repository_key.as_str(),
-                    record.record.meta.id().as_str(),
+                    record.record.meta().id().as_str(),
                 )
             })
             .collect::<HashSet<_>>()
@@ -191,7 +191,7 @@ impl ImportedArchive {
             .map(|record| {
                 (
                     record.repository_key.as_str(),
-                    record.record.meta.id().as_str(),
+                    record.record.meta().id().as_str(),
                 )
             })
             .collect::<HashSet<_>>()
@@ -205,7 +205,7 @@ impl ImportedArchive {
             .map(|record| {
                 (
                     record.repository_key.as_str(),
-                    record.record.meta.id().as_str(),
+                    record.record.meta().id().as_str(),
                 )
             })
             .collect::<HashSet<_>>()
@@ -821,11 +821,11 @@ mod tests {
         let archive = read_connection(&connection, "test".to_owned(), all_options()).unwrap();
         assert_eq!(archive.todos.len(), 1);
         let todo = &archive.todos[0].record;
-        assert_eq!(todo.meta.id().as_str(), "t1");
-        assert_eq!(todo.meta.title(), "Title");
+        assert_eq!(todo.meta().id().as_str(), "t1");
+        assert_eq!(todo.meta().title(), "Title");
         assert_eq!(todo.description(), "Details");
-        assert_eq!(todo.meta.status(), &Status::Open);
-        assert_eq!(todo.meta.revision().get(), 1);
+        assert_eq!(todo.meta().status(), &Status::Open);
+        assert_eq!(todo.meta().revision().get(), 1);
         assert_eq!(todo.tags(), ["a"]);
         assert_eq!(archive.changes.len(), 1);
         let change = &archive.changes[0];
@@ -901,21 +901,21 @@ mod tests {
         let archive = read_connection(&connection, "test".to_owned(), all_options()).unwrap();
         assert_eq!(archive.contexts.len(), 1);
         let context = &archive.contexts[0].record;
-        assert_eq!(context.meta.title(), "Topic");
+        assert_eq!(context.meta().title(), "Topic");
         assert_eq!(context.description(), "First paragraph.");
         assert_eq!(context.sections().len(), 1);
         assert_eq!(context.sections()[0].children().len(), 1);
 
         assert_eq!(archive.plans.len(), 1);
         let plan = &archive.plans[0].record;
-        assert_eq!(plan.meta.title(), "Plan");
+        assert_eq!(plan.meta().title(), "Plan");
         assert_eq!(plan.description(), "Ship it");
         assert_eq!(plan.steps().len(), 1);
         let step = &plan.steps()[0];
-        assert_eq!(step.meta.id(), &StepId::new("s1"));
-        assert_eq!(step.meta.title(), "Do the thing");
+        assert_eq!(step.meta().id(), &StepId::new("s1"));
+        assert_eq!(step.meta().title(), "Do the thing");
         assert_eq!(step.description(), "Do the thing");
-        assert!(step.meta.status().is_completed());
+        assert!(step.meta().status().is_completed());
 
         assert_eq!(archive.links.len(), 1);
         assert!(archive.links[0].current);
@@ -1051,7 +1051,7 @@ mod tests {
         let id = TodoId::new("t1");
 
         let todo = archive.todo(&repo, &id).unwrap().expect("todo exists");
-        assert_eq!(todo.meta.title(), "Title");
+        assert_eq!(todo.meta().title(), "Title");
 
         let todos = archive.todos(&repo, &RecordFilter::default()).unwrap();
         assert_eq!(todos.len(), 1);

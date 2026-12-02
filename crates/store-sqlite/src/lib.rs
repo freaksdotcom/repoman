@@ -16,8 +16,9 @@ use thiserror::Error;
 
 use repository_state_domain::{
     BlockReason, BlockedState, ChangeAction, ContextSection, ContextTopic, Link, LinkDomain,
-    LinkId, LinkType, Plan, PlanId, PlanMode, PlanStep, RecordMeta, RecordRef, RepositoryKey,
-    Revision, StateError, StateErrorCode, Status, TerminalReason, Todo, TodoId, TopicId,
+    LinkId, LinkType, Plan, PlanId, PlanMode, PlanStep, RecordMeta, RecordRef, RecordTags,
+    RepositoryKey, Revision, StateError, StateErrorCode, Status, TerminalReason, Todo, TodoId,
+    TopicId,
 };
 use repository_state_store::{
     ImportChange, ImportSnapshot, ImportSummary, RecordFilter, RecordStore, SearchHit,
@@ -213,21 +214,21 @@ impl SqliteStore {
                     &transaction,
                     repository_id,
                     record,
-                    record.meta.revision(),
+                    record.meta().revision(),
                     ConflictPolicy::Ignore,
                 )?,
                 ImportSnapshot::Plan { record, .. } => insert_plan_snapshot(
                     &transaction,
                     repository_id,
                     record,
-                    record.meta.revision(),
+                    record.meta().revision(),
                     ConflictPolicy::Ignore,
                 )?,
                 ImportSnapshot::Context { record, .. } => insert_context_snapshot(
                     &transaction,
                     repository_id,
                     record,
-                    record.meta.revision(),
+                    record.meta().revision(),
                     ConflictPolicy::Ignore,
                 )?,
                 ImportSnapshot::Link { record, .. } => insert_link_snapshot(
@@ -447,13 +448,13 @@ impl RecordStore for SqliteStore {
 
         let mut hits = Vec::new();
         for todo in self.todos(repository, &RecordFilter::default())? {
-            let text = format!("{} {}", todo.meta.title(), todo.description);
+            let text = format!("{} {}", todo.meta().title(), todo.description);
             if let Some(snippet) = snippet(&text, &needle) {
                 hits.push(SearchHit {
                     domain: LinkDomain::Todo,
-                    record_id: todo.meta.id().as_str().to_owned(),
-                    title: todo.meta.title().to_owned(),
-                    revision: todo.meta.revision(),
+                    record_id: todo.meta().id().as_str().to_owned(),
+                    title: todo.meta().title().to_owned(),
+                    revision: todo.meta().revision(),
                     snippet,
                 });
                 if hits.len() >= limit {
@@ -462,19 +463,19 @@ impl RecordStore for SqliteStore {
             }
         }
         for plan in self.plans(repository, &RecordFilter::default())? {
-            let mut text = format!("{} {}", plan.meta.title(), plan.description);
+            let mut text = format!("{} {}", plan.meta().title(), plan.description);
             for step in &plan.steps {
                 text.push(' ');
-                text.push_str(step.meta.title());
+                text.push_str(step.meta().title());
                 text.push(' ');
                 text.push_str(&step.description);
             }
             if let Some(snippet) = snippet(&text, &needle) {
                 hits.push(SearchHit {
                     domain: LinkDomain::Plan,
-                    record_id: plan.meta.id().as_str().to_owned(),
-                    title: plan.meta.title().to_owned(),
-                    revision: plan.meta.revision(),
+                    record_id: plan.meta().id().as_str().to_owned(),
+                    title: plan.meta().title().to_owned(),
+                    revision: plan.meta().revision(),
                     snippet,
                 });
                 if hits.len() >= limit {
@@ -483,16 +484,16 @@ impl RecordStore for SqliteStore {
             }
         }
         for context in self.contexts(repository, &RecordFilter::default())? {
-            let mut text = format!("{} {}", context.meta.title(), context.description);
-            for section in &context.sections {
+            let mut text = format!("{} {}", context.meta().title(), context.description());
+            for section in context.sections() {
                 collect_section_text(section, &mut text);
             }
             if let Some(snippet) = snippet(&text, &needle) {
                 hits.push(SearchHit {
                     domain: LinkDomain::Context,
-                    record_id: context.meta.id().as_str().to_owned(),
-                    title: context.meta.title().to_owned(),
-                    revision: context.meta.revision(),
+                    record_id: context.meta().id().as_str().to_owned(),
+                    title: context.meta().title().to_owned(),
+                    revision: context.meta().revision(),
                     snippet,
                 });
                 if hits.len() >= limit {
@@ -514,7 +515,7 @@ impl RecordStore for SqliteStore {
         let current = transaction
             .query_row(
                 "SELECT revision, status, terminal_at, terminal_reason FROM todo_snapshots WHERE repository_id = ?1 AND todo_id = ?2 ORDER BY revision DESC LIMIT 1",
-                params![repository_id, todo.meta.id().as_str()],
+                params![repository_id, todo.meta().id().as_str()],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
@@ -526,8 +527,8 @@ impl RecordStore for SqliteStore {
             )
             .optional()?;
         let (next_revision, previous) =
-            next_snapshot_revision(current, expected_revision, todo.meta.status())?;
-        todo.meta.set_revision(next_revision);
+            next_snapshot_revision(current, expected_revision, todo.meta().status())?;
+        todo.set_revision(next_revision);
 
         insert_todo_snapshot(
             &transaction,
@@ -541,11 +542,11 @@ impl RecordStore for SqliteStore {
             repository_id,
             ChangeEntry {
                 domain: "todo",
-                record_id: todo.meta.id().as_str(),
+                record_id: todo.meta().id().as_str(),
                 revision: next_revision,
-                action: action_for(previous.as_ref(), todo.meta.status()),
+                action: action_for(previous.as_ref(), todo.meta().status()),
             },
-            todo.meta.updated_at(),
+            todo.meta().updated_at(),
             ConflictPolicy::Append,
         )?;
         transaction.commit()?;
@@ -563,7 +564,7 @@ impl RecordStore for SqliteStore {
         let current = transaction
             .query_row(
                 "SELECT revision, status, terminal_at, terminal_reason FROM plan_snapshots WHERE repository_id = ?1 AND plan_id = ?2 ORDER BY revision DESC LIMIT 1",
-                params![repository_id, plan.meta.id().as_str()],
+                params![repository_id, plan.meta().id().as_str()],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
@@ -575,7 +576,7 @@ impl RecordStore for SqliteStore {
             )
             .optional()?;
         let (next_revision, previous) =
-            next_snapshot_revision(current, expected_revision, plan.meta.status())?;
+            next_snapshot_revision(current, expected_revision, plan.meta().status())?;
         plan.set_revision(next_revision);
 
         insert_plan_snapshot(
@@ -590,11 +591,11 @@ impl RecordStore for SqliteStore {
             repository_id,
             ChangeEntry {
                 domain: "plan",
-                record_id: plan.meta.id().as_str(),
+                record_id: plan.meta().id().as_str(),
                 revision: next_revision,
-                action: action_for(previous.as_ref(), plan.meta.status()),
+                action: action_for(previous.as_ref(), plan.meta().status()),
             },
-            plan.meta.updated_at(),
+            plan.meta().updated_at(),
             ConflictPolicy::Append,
         )?;
         transaction.commit()?;
@@ -612,7 +613,7 @@ impl RecordStore for SqliteStore {
         let current = transaction
             .query_row(
                 "SELECT revision, status, terminal_at, terminal_reason FROM context_topic_snapshots WHERE repository_id = ?1 AND topic_id = ?2 ORDER BY revision DESC LIMIT 1",
-                params![repository_id, context.meta.id().as_str()],
+                params![repository_id, context.meta().id().as_str()],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
@@ -624,8 +625,8 @@ impl RecordStore for SqliteStore {
             )
             .optional()?;
         let (next_revision, previous) =
-            next_snapshot_revision(current, expected_revision, context.meta.status())?;
-        context.meta.set_revision(next_revision);
+            next_snapshot_revision(current, expected_revision, context.meta().status())?;
+        context.set_revision(next_revision);
 
         insert_context_snapshot(
             &transaction,
@@ -639,11 +640,11 @@ impl RecordStore for SqliteStore {
             repository_id,
             ChangeEntry {
                 domain: "context",
-                record_id: context.meta.id().as_str(),
+                record_id: context.meta().id().as_str(),
                 revision: next_revision,
-                action: action_for(previous.as_ref(), context.meta.status()),
+                action: action_for(previous.as_ref(), context.meta().status()),
             },
-            context.meta.updated_at(),
+            context.meta().updated_at(),
             ConflictPolicy::Append,
         )?;
         transaction.commit()?;
@@ -898,14 +899,14 @@ fn todo_from_row(row: TodoRow) -> Result<Todo, SqliteStoreError> {
         parse_time(&row.updated_at)?,
         opt_time(row.started_at.as_deref())?,
     );
-    Ok(Todo {
+    Ok(Todo::from_parts(
         meta,
-        description: row.description,
-        owner: row.owner,
-        sort_order: row.sort_order,
-        verification: row.verification,
-        tags: serde_json::from_str(&row.tags_json)?,
-    })
+        row.description,
+        row.owner,
+        row.sort_order,
+        row.verification,
+        serde_json::from_str(&row.tags_json)?,
+    ))
 }
 
 fn plan_from_row(row: PlanRow) -> Result<Plan, SqliteStoreError> {
@@ -929,17 +930,17 @@ fn plan_from_row(row: PlanRow) -> Result<Plan, SqliteStoreError> {
     );
     let mode = PlanMode::from_text(&row.mode)
         .ok_or_else(|| SqliteStoreError::Invalid(format!("invalid plan mode {:?}", row.mode)))?;
-    let mut plan = Plan {
+    let mut plan = Plan::from_parts(
         meta,
-        description: row.description,
+        row.description,
         mode,
-        owner: row.owner,
-        steps: serde_json::from_str::<Vec<PlanStep>>(&row.steps_json)?,
-        tags: serde_json::from_str(&row.tags_json)?,
-        cancellation_reason: row.cancellation_reason,
-        verification: row.verification,
-    };
-    plan.set_revision(plan.meta.revision());
+        row.owner,
+        serde_json::from_str::<Vec<PlanStep>>(&row.steps_json)?,
+        serde_json::from_str(&row.tags_json)?,
+        row.cancellation_reason,
+        row.verification,
+    );
+    plan.set_revision(plan.meta().revision());
     Ok(plan)
 }
 
@@ -962,12 +963,12 @@ fn context_from_row(row: ContextRow) -> Result<ContextTopic, SqliteStoreError> {
         parse_time(&row.updated_at)?,
         opt_time(row.started_at.as_deref())?,
     );
-    Ok(ContextTopic {
+    Ok(ContextTopic::from_parts(
         meta,
-        description: row.description,
-        sections: serde_json::from_str::<Vec<ContextSection>>(&row.sections_json)?,
-        tags: serde_json::from_str(&row.tags_json)?,
-    })
+        row.description,
+        serde_json::from_str::<Vec<ContextSection>>(&row.sections_json)?,
+        serde_json::from_str(&row.tags_json)?,
+    ))
 }
 
 fn link_from_row(row: LinkRow) -> Result<Link, SqliteStoreError> {
@@ -1057,7 +1058,7 @@ fn insert_todo_snapshot(
     revision: Revision,
     conflict: ConflictPolicy,
 ) -> Result<bool, SqliteStoreError> {
-    let block = stored_block(todo.meta.status());
+    let block = stored_block(todo.meta().status());
     let sql = format!(
         "INSERT INTO todo_snapshots (
             repository_id, todo_id, revision, title, description, status, owner, sort_order,
@@ -1070,11 +1071,11 @@ fn insert_todo_snapshot(
         &sql,
         params![
             repository_id,
-            todo.meta.id().as_str(),
+            todo.meta().id().as_str(),
             revision.get() as i64,
-            todo.meta.title(),
+            todo.meta().title(),
             &todo.description,
-            todo.meta.status().as_str(),
+            todo.meta().status().as_str(),
             todo.owner.as_deref(),
             todo.sort_order,
             todo.verification.as_deref(),
@@ -1083,11 +1084,11 @@ fn insert_todo_snapshot(
             block.domain,
             block.id,
             serde_json::to_string(&todo.tags)?,
-            format_time(todo.meta.created_at()),
-            format_time(todo.meta.updated_at()),
-            todo.meta.started_at().map(format_time),
-            todo.meta.terminal_at().map(format_time),
-            todo.meta
+            format_time(todo.meta().created_at()),
+            format_time(todo.meta().updated_at()),
+            todo.meta().started_at().map(format_time),
+            todo.meta().terminal_at().map(format_time),
+            todo.meta()
                 .status()
                 .terminal_reason()
                 .map(|reason| reason.as_str()),
@@ -1103,7 +1104,7 @@ fn insert_plan_snapshot(
     revision: Revision,
     conflict: ConflictPolicy,
 ) -> Result<bool, SqliteStoreError> {
-    let block = stored_block(plan.meta.status());
+    let block = stored_block(plan.meta().status());
     let sql = format!(
         "INSERT INTO plan_snapshots (
             repository_id, plan_id, revision, title, description, mode, owner, steps_json,
@@ -1117,26 +1118,26 @@ fn insert_plan_snapshot(
         &sql,
         params![
             repository_id,
-            plan.meta.id().as_str(),
+            plan.meta().id().as_str(),
             revision.get() as i64,
-            plan.meta.title(),
+            plan.meta().title(),
             &plan.description,
             plan.mode.as_str(),
             plan.owner.as_deref(),
             serde_json::to_string(&plan.steps)?,
             serde_json::to_string(&plan.tags)?,
-            plan.meta.status().as_str(),
+            plan.meta().status().as_str(),
             block.reason,
             block.review_after,
             block.domain,
             block.id,
             plan.cancellation_reason.as_deref(),
             plan.verification.as_deref(),
-            format_time(plan.meta.created_at()),
-            format_time(plan.meta.updated_at()),
-            plan.meta.started_at().map(format_time),
-            plan.meta.terminal_at().map(format_time),
-            plan.meta
+            format_time(plan.meta().created_at()),
+            format_time(plan.meta().updated_at()),
+            plan.meta().started_at().map(format_time),
+            plan.meta().terminal_at().map(format_time),
+            plan.meta()
                 .status()
                 .terminal_reason()
                 .map(|reason| reason.as_str()),
@@ -1152,7 +1153,7 @@ fn insert_context_snapshot(
     revision: Revision,
     conflict: ConflictPolicy,
 ) -> Result<bool, SqliteStoreError> {
-    let block = stored_block(context.meta.status());
+    let block = stored_block(context.meta().status());
     let sql = format!(
         "INSERT INTO context_topic_snapshots (
             repository_id, topic_id, revision, title, description, sections_json, tags_json,
@@ -1165,23 +1166,23 @@ fn insert_context_snapshot(
         &sql,
         params![
             repository_id,
-            context.meta.id().as_str(),
+            context.meta().id().as_str(),
             revision.get() as i64,
-            context.meta.title(),
-            &context.description,
-            serde_json::to_string(&context.sections)?,
-            serde_json::to_string(&context.tags)?,
-            context.meta.status().as_str(),
+            context.meta().title(),
+            context.description(),
+            serde_json::to_string(context.sections())?,
+            serde_json::to_string(context.tags())?,
+            context.meta().status().as_str(),
             block.reason,
             block.review_after,
             block.domain,
             block.id,
-            format_time(context.meta.created_at()),
-            format_time(context.meta.updated_at()),
-            context.meta.started_at().map(format_time),
-            context.meta.terminal_at().map(format_time),
+            format_time(context.meta().created_at()),
+            format_time(context.meta().updated_at()),
+            context.meta().started_at().map(format_time),
+            context.meta().terminal_at().map(format_time),
             context
-                .meta
+                .meta()
                 .status()
                 .terminal_reason()
                 .map(|reason| reason.as_str()),
@@ -1456,10 +1457,10 @@ fn snippet(text: &str, needle: &str) -> Option<String> {
 
 fn collect_section_text(section: &ContextSection, text: &mut String) {
     text.push(' ');
-    text.push_str(&section.heading);
+    text.push_str(section.heading());
     text.push(' ');
-    text.push_str(&section.description);
-    for child in &section.children {
+    text.push_str(section.description());
+    for child in section.children() {
         collect_section_text(child, text);
     }
 }
@@ -1693,28 +1694,28 @@ mod tests {
         let mut todo = Todo::new(TodoId::new("t1"), "Title", at(0));
         todo.set_description("Details");
         let saved = store.save_todo(&repository, todo, None).unwrap();
-        assert_eq!(saved.meta.revision(), Revision::FIRST);
+        assert_eq!(saved.meta().revision(), Revision::FIRST);
 
         let mut read = store
             .todo(&repository, &TodoId::new("t1"))
             .unwrap()
             .expect("todo exists");
-        assert_eq!(read.meta.title(), "Title");
+        assert_eq!(read.meta().title(), "Title");
         assert_eq!(read.description, "Details");
 
         read.set_title("Updated");
         read.set_status(Status::Active);
-        read.meta.touch(at(1));
+        read.touch(at(1));
         let saved = store
             .save_todo(&repository, read, Some(Revision::FIRST))
             .unwrap();
-        assert_eq!(saved.meta.revision().get(), 2);
+        assert_eq!(saved.meta().revision().get(), 2);
         let read = store
             .todo(&repository, &TodoId::new("t1"))
             .unwrap()
             .expect("todo exists");
-        assert_eq!(read.meta.title(), "Updated");
-        assert_eq!(read.meta.status(), &Status::Active);
+        assert_eq!(read.meta().title(), "Updated");
+        assert_eq!(read.meta().status(), &Status::Active);
     }
 
     #[test]
@@ -1748,7 +1749,7 @@ mod tests {
             .todo(&repository, &TodoId::new("t1"))
             .unwrap()
             .expect("todo exists");
-        invalid.meta.mark_completed(at(1));
+        invalid.mark_completed(at(1));
         invalid.set_verification(Some("ok".to_owned()));
         let error = store
             .save_todo(&repository, invalid, Some(Revision::FIRST))
@@ -1763,7 +1764,7 @@ mod tests {
 
         let mut plan = Plan::new(PlanId::new("p1"), "Plan", "Objective", at(0));
         plan.set_status(Status::Active);
-        plan.meta.set_started_at(Some(at(0)));
+        plan.set_started_at(Some(at(0)));
         plan.add_step(PlanStep::new(StepId::new("s1"), "Step", "Do it", at(0)));
         store.save_plan(&repository, plan, None).unwrap();
 
@@ -1909,7 +1910,7 @@ mod tests {
 
         let mut plan = Plan::new(PlanId::new("p1"), "Plan", "Objective", at(0));
         plan.set_status(Status::Active);
-        plan.meta.set_started_at(Some(at(0)));
+        plan.set_started_at(Some(at(0)));
         store.save_plan(&repository, plan, None).unwrap();
         let mut plan = store
             .plan(&repository, &PlanId::new("p1"))
@@ -1957,13 +1958,13 @@ mod tests {
             .unwrap()
             .expect("plan exists");
         assert_eq!(
-            plan.meta.status().block_reason(),
+            plan.meta().status().block_reason(),
             Some(&BlockReason::Record {
                 target: RecordRef::context(&TopicId::new("c1")),
                 note: Some("waiting for context".to_owned()),
             })
         );
-        assert_eq!(plan.meta.status().review_after(), Some(at(100)));
+        assert_eq!(plan.meta().status().review_after(), Some(at(100)));
     }
 
     #[test]
@@ -1983,14 +1984,14 @@ mod tests {
             .unwrap()
             .expect("todo exists");
         todo.set_title("Edited");
-        todo.meta.touch(at(1));
+        todo.touch(at(1));
         let saved = store
             .save_todo(&repository, todo, Some(Revision::FIRST))
             .unwrap();
 
-        assert_eq!(saved.meta.revision().get(), 2);
-        assert_eq!(saved.meta.title(), "Edited");
-        assert_eq!(saved.meta.status(), &Status::Open);
+        assert_eq!(saved.meta().revision().get(), 2);
+        assert_eq!(saved.meta().title(), "Edited");
+        assert_eq!(saved.meta().status(), &Status::Open);
     }
 
     #[test]
@@ -2009,7 +2010,7 @@ mod tests {
             .todo(&repository, &TodoId::new("t1"))
             .unwrap()
             .expect("todo exists");
-        todo.meta.mark_removed(at(1));
+        todo.mark_removed(at(1));
         store
             .save_todo(&repository, todo, Some(Revision::FIRST))
             .unwrap();
@@ -2045,7 +2046,7 @@ mod tests {
             .todo(&repository, &TodoId::new("t1"))
             .unwrap()
             .expect("todo exists");
-        todo.meta.mark_completed(at(1));
+        todo.mark_completed(at(1));
         todo.set_verification(Some("verified".to_owned()));
         store
             .save_todo(&repository, todo, Some(Revision::FIRST))
@@ -2053,7 +2054,7 @@ mod tests {
 
         let todos = store.todos(&repository, &RecordFilter::default()).unwrap();
         assert_eq!(todos.len(), 1);
-        assert!(todos[0].meta.status().is_completed());
+        assert!(todos[0].meta().status().is_completed());
     }
 
     #[test]
@@ -2125,7 +2126,7 @@ mod tests {
                 .todo(&repository, &TodoId::new("t1"))
                 .unwrap()
                 .expect("todo exists");
-            assert_eq!(todo.meta.title(), "Persisted");
+            assert_eq!(todo.meta().title(), "Persisted");
         }
 
         cleanup();
@@ -2148,7 +2149,7 @@ mod tests {
             .unwrap()
             .expect("todo exists");
         todo.set_title("Edited");
-        todo.meta.touch(at(1));
+        todo.touch(at(1));
         store
             .save_todo(&repository, todo, Some(Revision::FIRST))
             .unwrap();
@@ -2158,8 +2159,8 @@ mod tests {
             .unwrap()
             .expect("todo exists");
         todo.set_status(Status::Active);
-        todo.meta.set_started_at(Some(at(2)));
-        todo.meta.touch(at(2));
+        todo.set_started_at(Some(at(2)));
+        todo.touch(at(2));
         store
             .save_todo(
                 &repository,
@@ -2172,7 +2173,7 @@ mod tests {
             .todo(&repository, &TodoId::new("t1"))
             .unwrap()
             .expect("todo exists");
-        todo.meta.mark_removed(at(3));
+        todo.mark_removed(at(3));
         store
             .save_todo(
                 &repository,
@@ -2186,7 +2187,7 @@ mod tests {
             .unwrap()
             .expect("todo exists");
         todo.set_status(Status::Open);
-        todo.meta.touch(at(4));
+        todo.touch(at(4));
         store
             .save_todo(
                 &repository,
@@ -2214,14 +2215,12 @@ mod tests {
         let mut store = store();
         let repository = RepositoryKey::new("repo1");
         let mut open = Todo::new(TodoId::new("t1"), "Title", at(0));
-        open.meta.set_revision(Revision::FIRST);
+        open.set_revision(Revision::FIRST);
         let mut completed = open.clone();
-        completed
-            .meta
-            .set_revision(Revision::new(2).expect("valid revision"));
+        completed.set_revision(Revision::new(2).expect("valid revision"));
         completed.set_status(Status::terminal(at(1), TerminalReason::Completed));
         completed.set_verification(Some("ok".to_owned()));
-        completed.meta.touch(at(1));
+        completed.touch(at(1));
 
         let create = ChangeAction::Create;
         let complete = ChangeAction::Complete;
@@ -2265,8 +2264,8 @@ mod tests {
             .todo(&repository, &TodoId::new("t1"))
             .unwrap()
             .expect("todo exists");
-        assert_eq!(current.meta.revision().get(), 2);
-        assert!(current.meta.status().is_completed());
+        assert_eq!(current.meta().revision().get(), 2);
+        assert!(current.meta().status().is_completed());
 
         let rows: Vec<(String, String)> = store
             .connection

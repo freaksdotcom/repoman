@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::impl_record_access;
 use crate::{RecordMeta, RecordRevision, RecordTags, Revision, SectionId, Status, TopicId};
+use crate::{impl_record_access, impl_record_meta_mutators};
 
 /// One section of a context topic.
 ///
@@ -11,14 +11,14 @@ use crate::{RecordMeta, RecordRevision, RecordTags, Revision, SectionId, Status,
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextSection {
     /// Stable identifier within the owning topic.
-    pub id: SectionId,
+    id: SectionId,
     /// Section heading text.
-    pub heading: String,
+    heading: String,
     /// Rich text for the section.
-    pub description: String,
+    description: String,
     /// Nested subsections in document order.
     #[serde(default)]
-    pub children: Vec<ContextSection>,
+    children: Vec<ContextSection>,
 }
 
 impl ContextSection {
@@ -30,6 +30,11 @@ impl ContextSection {
             description: description.into(),
             children: Vec::new(),
         }
+    }
+
+    /// Returns the stable section identifier.
+    pub fn id(&self) -> &SectionId {
+        &self.id
     }
 
     /// Returns the heading text.
@@ -89,14 +94,14 @@ impl ContextSection {
 pub struct ContextTopic {
     /// Shared identity, revision, title, status, and timestamps.
     #[serde(flatten)]
-    pub meta: RecordMeta<TopicId>,
+    meta: RecordMeta<TopicId>,
     /// Short description of the topic.
-    pub description: String,
+    description: String,
     /// Canonical ordered section tree. The structure is stored directly and is
     /// never rebuilt by parsing a Markdown field.
-    pub sections: Vec<ContextSection>,
+    sections: Vec<ContextSection>,
     /// Labels used for filtering and grouping.
-    pub tags: Vec<String>,
+    tags: Vec<String>,
 }
 
 /// In-place constructors and mutators for a context topic snapshot.
@@ -132,6 +137,23 @@ impl ContextTopic {
         topic
     }
 
+    /// Rebuilds a topic from a stored snapshot.
+    ///
+    /// Use [`Self::new`] or [`Self::with_sections`] for normal construction.
+    pub fn from_parts(
+        meta: RecordMeta<TopicId>,
+        description: impl Into<String>,
+        sections: Vec<ContextSection>,
+        tags: Vec<String>,
+    ) -> Self {
+        Self {
+            meta,
+            description: description.into(),
+            sections,
+            tags,
+        }
+    }
+
     /// Returns the topic description.
     pub fn description(&self) -> &str {
         &self.description
@@ -155,14 +177,6 @@ impl ContextTopic {
     /// Sets the title.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.meta.set_title(title);
-    }
-
-    /// Sets the status without validating the transition.
-    ///
-    /// The command layer checks [`Status::can_transition_to`] and updates the
-    /// lifecycle timestamps.
-    pub fn set_status(&mut self, status: Status) {
-        self.meta.set_status(status);
     }
 
     /// Sets the topic description.
@@ -231,6 +245,7 @@ fn remove_section_in(sections: &mut Vec<ContextSection>, id: &SectionId) -> Opti
 }
 
 impl_record_access!(ContextTopic, TopicId);
+impl_record_meta_mutators!(ContextTopic, TopicId);
 
 impl RecordRevision for ContextTopic {
     fn revision(&self) -> Revision {
@@ -255,18 +270,9 @@ mod tests {
 
     #[test]
     fn nested_sections_serialize_with_children() {
-        let child = ContextSection {
-            id: SectionId::new("child"),
-            heading: "Child".to_owned(),
-            description: String::new(),
-            children: Vec::new(),
-        };
-        let parent = ContextSection {
-            id: SectionId::new("parent"),
-            heading: "Parent".to_owned(),
-            description: "Parent body".to_owned(),
-            children: vec![child],
-        };
+        let child = ContextSection::new(SectionId::new("child"), "Child", "");
+        let mut parent = ContextSection::new(SectionId::new("parent"), "Parent", "Parent body");
+        parent.add_child(child);
         let value = serde_json::to_value(&parent).unwrap();
         assert_eq!(value["children"][0]["id"], "child");
     }
@@ -274,8 +280,8 @@ mod tests {
     #[test]
     fn removed_topic_is_not_live() {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
-        let topic = ContextTopic {
-            meta: RecordMeta::from_parts(
+        let topic = ContextTopic::from_parts(
+            RecordMeta::from_parts(
                 TopicId::new("t1"),
                 Revision::FIRST,
                 "title",
@@ -284,10 +290,10 @@ mod tests {
                 at,
                 None,
             ),
-            description: String::new(),
-            sections: Vec::new(),
-            tags: Vec::new(),
-        };
+            String::new(),
+            Vec::new(),
+            Vec::new(),
+        );
         assert!(!topic.is_live());
         assert_eq!(topic.revision(), Revision::FIRST);
         assert!(topic.tags().is_empty());
@@ -316,7 +322,7 @@ mod tests {
         let removed = section
             .remove_child(&SectionId::new("c1"))
             .expect("child exists");
-        assert_eq!(removed.id, SectionId::new("c1"));
+        assert_eq!(removed.id(), &SectionId::new("c1"));
         assert_eq!(section.heading(), "New heading");
         assert_eq!(section.description(), "New body");
     }
@@ -325,10 +331,10 @@ mod tests {
     fn context_topic_new_creates_an_active_first_revision() {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let topic = ContextTopic::new(TopicId::new("t1"), "Title", "Summary", at);
-        assert_eq!(topic.meta.status(), &Status::Active);
-        assert_eq!(topic.meta.revision(), Revision::FIRST);
-        assert_eq!(topic.meta.created_at(), at);
-        assert_eq!(topic.meta.updated_at(), at);
+        assert_eq!(topic.meta().status(), &Status::Active);
+        assert_eq!(topic.meta().revision(), Revision::FIRST);
+        assert_eq!(topic.meta().created_at(), at);
+        assert_eq!(topic.meta().updated_at(), at);
         assert_eq!(topic.description(), "Summary");
         assert!(topic.sections().is_empty());
         assert!(topic.tags().is_empty());
@@ -348,8 +354,8 @@ mod tests {
             "",
         )]);
 
-        assert_eq!(topic.meta.title(), "New title");
-        assert_eq!(topic.meta.status(), &Status::Blocked(BlockedState::new()));
+        assert_eq!(topic.meta().title(), "New title");
+        assert_eq!(topic.meta().status(), &Status::Blocked(BlockedState::new()));
         assert_eq!(topic.description(), "New summary");
         assert_eq!(topic.tags(), ["ops"]);
         assert_eq!(topic.sections().len(), 1);
@@ -397,7 +403,7 @@ mod tests {
         let removed = topic
             .remove_section(&SectionId::new("grandchild"))
             .expect("grandchild exists");
-        assert_eq!(removed.id, SectionId::new("grandchild"));
+        assert_eq!(removed.id(), &SectionId::new("grandchild"));
         assert!(topic.section(&SectionId::new("grandchild")).is_none());
     }
 }

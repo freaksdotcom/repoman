@@ -1,10 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::impl_record_access;
 use crate::{
     PlanId, RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, StepId,
 };
+use crate::{impl_record_access, impl_record_meta_mutators};
 
 /// How a plan's steps are managed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -44,7 +44,7 @@ impl PlanMode {
 pub struct PlanStep {
     /// Shared identity, revision, title, status, and timestamps.
     #[serde(flatten)]
-    pub meta: RecordMeta<StepId>,
+    meta: RecordMeta<StepId>,
     /// Detailed instructions for the step.
     pub description: String,
     /// Evidence recorded when the step is completed.
@@ -81,11 +81,6 @@ impl PlanStep {
         self.meta.set_title(title);
     }
 
-    /// Sets the status without validating the transition.
-    pub fn set_status(&mut self, status: Status) {
-        self.meta.set_status(status);
-    }
-
     /// Sets the step instructions.
     pub fn set_description(&mut self, description: impl Into<String>) {
         self.description = description.into();
@@ -98,13 +93,14 @@ impl PlanStep {
 }
 
 impl_record_access!(PlanStep, StepId);
+impl_record_meta_mutators!(PlanStep, StepId);
 
 /// One full revision of a plan record, including its complete ordered step list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     /// Shared identity, revision, title, status, and timestamps.
     #[serde(flatten)]
-    pub meta: RecordMeta<PlanId>,
+    meta: RecordMeta<PlanId>,
     /// Outcome the plan is meant to achieve.
     pub description: String,
     /// Whether steps are curated explicitly or adjusted dynamically.
@@ -158,6 +154,33 @@ impl Plan {
         plan
     }
 
+    /// Rebuilds a plan from a stored snapshot.
+    ///
+    /// Use [`Self::new`] or [`Self::with_mode`] for normal construction.
+    // The hydration constructor mirrors the plan snapshot columns.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts(
+        meta: RecordMeta<PlanId>,
+        description: impl Into<String>,
+        mode: PlanMode,
+        owner: Option<String>,
+        steps: Vec<PlanStep>,
+        tags: Vec<String>,
+        cancellation_reason: Option<String>,
+        verification: Option<String>,
+    ) -> Self {
+        Self {
+            meta,
+            description: description.into(),
+            mode,
+            owner,
+            steps,
+            tags,
+            cancellation_reason,
+            verification,
+        }
+    }
+
     /// Returns the plan's intended outcome.
     pub fn description(&self) -> &str {
         &self.description
@@ -203,14 +226,6 @@ impl Plan {
         self.meta.set_title(title);
     }
 
-    /// Sets the status without validating the transition.
-    ///
-    /// The command layer checks [`Status::can_transition_to`] and updates the
-    /// lifecycle timestamps.
-    pub fn set_status(&mut self, status: Status) {
-        self.meta.set_status(status);
-    }
-
     /// Sets the intended outcome.
     pub fn set_description(&mut self, description: impl Into<String>) {
         self.description = description.into();
@@ -234,7 +249,7 @@ impl Plan {
 
     /// Appends a step.
     pub fn add_step(&mut self, mut step: PlanStep) {
-        step.meta.set_revision(self.meta.revision());
+        step.set_revision(self.meta.revision());
         self.steps.push(step);
     }
 
@@ -268,7 +283,7 @@ impl Plan {
     fn sync_step_revisions(&mut self) {
         let revision = self.meta.revision();
         for step in &mut self.steps {
-            step.meta.set_revision(revision);
+            step.set_revision(revision);
         }
     }
 }
@@ -286,6 +301,7 @@ impl Plan {
 }
 
 impl_record_access!(Plan, PlanId);
+impl_record_meta_mutators!(Plan, PlanId, keep_revision);
 
 impl RecordRevision for Plan {
     fn revision(&self) -> Revision {

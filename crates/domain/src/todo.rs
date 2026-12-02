@@ -1,15 +1,15 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::impl_record_access;
 use crate::{RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, TodoId};
+use crate::{impl_record_access, impl_record_meta_mutators};
 
 /// One full revision of a todo record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Todo {
     /// Shared identity, revision, title, status, and timestamps.
     #[serde(flatten)]
-    pub meta: RecordMeta<TodoId>,
+    meta: RecordMeta<TodoId>,
     /// Free-form details for the todo.
     pub description: String,
     /// Stored owner text. Legacy imports preserve values such as `root`.
@@ -51,6 +51,27 @@ impl Todo {
         todo
     }
 
+    /// Rebuilds a todo from a stored snapshot.
+    ///
+    /// Use [`Self::new`] or [`Self::with_description`] for normal construction.
+    pub fn from_parts(
+        meta: RecordMeta<TodoId>,
+        description: impl Into<String>,
+        owner: Option<String>,
+        sort_order: i64,
+        verification: Option<String>,
+        tags: Vec<String>,
+    ) -> Self {
+        Self {
+            meta,
+            description: description.into(),
+            owner,
+            sort_order,
+            verification,
+            tags,
+        }
+    }
+
     /// Returns the free-form todo details.
     pub fn description(&self) -> &str {
         &self.description
@@ -74,14 +95,6 @@ impl Todo {
     /// Sets the title.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.meta.set_title(title);
-    }
-
-    /// Sets the status without validating the transition.
-    ///
-    /// The command layer checks [`Status::can_transition_to`] and updates the
-    /// lifecycle timestamps.
-    pub fn set_status(&mut self, status: Status) {
-        self.meta.set_status(status);
     }
 
     /// Sets the free-form details.
@@ -111,6 +124,7 @@ impl Todo {
 }
 
 impl_record_access!(Todo, TodoId);
+impl_record_meta_mutators!(Todo, TodoId);
 
 impl RecordRevision for Todo {
     fn revision(&self) -> Revision {

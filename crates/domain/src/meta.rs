@@ -342,6 +342,76 @@ macro_rules! impl_record_access {
 
 pub(crate) use impl_record_access;
 
+macro_rules! impl_record_meta_mutators {
+    ($ty:ty, $id:ty) => {
+        impl_record_meta_mutators!(@common $ty, $id);
+
+        impl $ty {
+            /// Sets the snapshot revision.
+            pub fn set_revision(&mut self, revision: $crate::Revision) {
+                self.meta.set_revision(revision);
+            }
+        }
+    };
+    ($ty:ty, $id:ty, keep_revision) => {
+        impl_record_meta_mutators!(@common $ty, $id);
+    };
+    (@common $ty:ty, $id:ty) => {
+        impl $ty {
+            /// Returns the shared metadata.
+            pub fn meta(&self) -> &$crate::RecordMeta<$id> {
+                &self.meta
+            }
+
+            /// Sets the status without validating the transition.
+            pub fn set_status(&mut self, status: $crate::Status) {
+                self.meta.set_status(status);
+            }
+
+            /// Marks the record as edited at `at`.
+            pub fn touch(&mut self, at: ::chrono::DateTime<::chrono::Utc>) {
+                self.meta.touch(at);
+            }
+
+            /// Sets the start time.
+            pub fn set_started_at(&mut self, at: Option<::chrono::DateTime<::chrono::Utc>>) {
+                self.meta.set_started_at(at);
+            }
+
+            /// Enters a terminal status at `at`.
+            pub fn mark_terminal(
+                &mut self,
+                reason: $crate::TerminalReason,
+                at: ::chrono::DateTime<::chrono::Utc>,
+            ) {
+                self.meta.mark_terminal(reason, at);
+            }
+
+            /// Marks the record completed at `at`.
+            pub fn mark_completed(&mut self, at: ::chrono::DateTime<::chrono::Utc>) {
+                self.meta.mark_completed(at);
+            }
+
+            /// Marks the record cancelled at `at`.
+            pub fn mark_cancelled(&mut self, at: ::chrono::DateTime<::chrono::Utc>) {
+                self.meta.mark_cancelled(at);
+            }
+
+            /// Marks the record removed at `at`.
+            pub fn mark_removed(&mut self, at: ::chrono::DateTime<::chrono::Utc>) {
+                self.meta.mark_removed(at);
+            }
+
+            /// Marks the record skipped at `at`.
+            pub fn mark_skipped(&mut self, at: ::chrono::DateTime<::chrono::Utc>) {
+                self.meta.mark_skipped(at);
+            }
+        }
+    };
+}
+
+pub(crate) use impl_record_meta_mutators;
+
 #[cfg(test)]
 mod tests {
     use super::*;

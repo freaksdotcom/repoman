@@ -553,12 +553,13 @@ three timestamp fields plus `terminal_at()`. `title()` returns `Cow<'_, str>`.
 `RecordMeta` implements it, and plan steps carry their plan's revision in
 metadata but do not implement the trait.
 
-`RecordMeta` fields are private. Reads use the accessor traits and methods, and
-mutations go through metadata methods. Title mutation is crate-private, so a
-derived title cannot be overwritten through `RecordMeta`. `Link` exposes its
-metadata read-only and allows lifecycle changes through link mutators; its
-endpoint setters are the only way to change the derived title. Store hydration
-rebuilds stored metadata through `RecordMeta::from_parts`.
+`RecordMeta` fields are private, and record types keep their `meta` fields
+private. Reads use the accessor traits and `meta()`. Lifecycle changes use
+record mutators such as `set_revision`, `set_status`, `touch`, `set_started_at`,
+and `mark_completed`. Title mutation is crate-private, so a derived title cannot
+be overwritten through `RecordMeta`. `Link` endpoint setters are the only way to
+change the derived link title. Store hydration rebuilds stored metadata through
+`RecordMeta::from_parts`.
 
 `RecordTags` exposes tags for todos, context topics, plans, and free-form
 records. Plan steps and links do not carry tags and do not implement it.
@@ -633,6 +634,8 @@ database path is supplied, the importer persists through `SqliteStore::import`.
   are not parsed to recover structure.
 - Section IDs are stable within a topic and supplied by the writer. Missing
   sections are deleted from the next snapshot; new sections require new IDs.
+- Section and topic fields are private. IDs are immutable, and the section tree
+  changes only through the section and topic mutators.
 - Duplicate headings are allowed when section IDs differ.
 - Updating a topic appends one full topic snapshot, not per-section rows.
 - Context topics use the shared live statuses and terminal state. A removed
