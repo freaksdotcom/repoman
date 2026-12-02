@@ -7,35 +7,6 @@ use repository_state::{diag, todo};
 #[derive(Debug, Parser)]
 #[command(name = "repository-state", version, about)]
 struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Debug, Subcommand)]
-enum Command {
-    /// Diagnose CLI configuration, paths, and repository resolution.
-    Diag(DiagArgs),
-    /// List or inspect todos for the selected repository.
-    Todo(TodoArgs),
-}
-
-#[derive(Debug, Args)]
-struct DiagArgs {
-    /// Repository root or child path used for resolution.
-    #[arg(long, value_name = "PATH")]
-    repo: Option<PathBuf>,
-
-    /// Database path. Defaults to the configured state path.
-    #[arg(long, value_name = "PATH")]
-    db: Option<PathBuf>,
-
-    /// Emit JSON instead of human-readable output.
-    #[arg(long)]
-    json: bool,
-}
-
-#[derive(Debug, Args)]
-struct TodoArgs {
     /// Repository root or child path used for resolution.
     #[arg(long, global = true, value_name = "PATH")]
     repo: Option<PathBuf>,
@@ -49,6 +20,20 @@ struct TodoArgs {
     json: bool,
 
     #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Diagnose CLI configuration, paths, and repository resolution.
+    Diag,
+    /// List or inspect todos for the selected repository.
+    Todo(TodoArgs),
+}
+
+#[derive(Debug, Args)]
+struct TodoArgs {
+    #[command(subcommand)]
     command: Option<todo::TodoCommand>,
 }
 
@@ -58,7 +43,7 @@ fn main() -> anyhow::Result<()> {
 
 fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
-        Command::Diag(args) => diag::run(args.repo, args.db, args.json),
-        Command::Todo(args) => todo::run(args.repo, args.db, args.json, args.command),
+        Command::Diag => diag::run(cli.repo, cli.db, cli.json),
+        Command::Todo(args) => todo::run(cli.repo, cli.db, cli.json, args.command),
     }
 }

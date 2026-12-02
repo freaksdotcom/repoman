@@ -697,8 +697,9 @@ before removal.
 ## Command Surface
 
 All commands accept `--json`. `--repo` selects a repository and defaults to the
-current directory. `--all-repos` is available only on read commands. Mutations
-accept `--expected-revision` and `--request-id`.
+current directory. `--db` selects the database path and defaults to the
+configured state path. `--all-repos` is available only on read commands.
+Mutations accept `--expected-revision` and `--request-id`.
 
 ```text
 repository-state diag [--repo PATH] [--db PATH] [--json]
@@ -720,7 +721,7 @@ repository-state todo [list|read|show] [TASK_ID] [--all-repos] [--status STATUS]
                        [--due-by TIMESTAMP] [--limit N] [--cursor CURSOR]
                        [--fields FIELDS] [--json]
 repository-state todo add|edit|claim|block|waiting|deferred|resume|done|reopen|
-                        remove|restore|validate|migrate|migrate-json
+                        remove|restore|validate
 repository-state context read|list|put|remove|restore|history|migrate
 repository-state plans add|edit|start|block|step|complete|cancel|remove|restore|
                        read|list|history

@@ -54,10 +54,6 @@ pub enum TodoCommand {
     Restore(StubArgs),
     /// Validate task history. Not implemented yet.
     Validate(StubArgs),
-    /// Migrate a Markdown task. Not implemented yet.
-    Migrate(StubArgs),
-    /// Migrate a JSON task. Not implemented yet.
-    MigrateJson(StubArgs),
 }
 
 /// Arguments shared by `read`, `show`, and `list`.
@@ -136,8 +132,6 @@ pub fn run(
         TodoCommand::Remove(_) => stub("remove"),
         TodoCommand::Restore(_) => stub("restore"),
         TodoCommand::Validate(_) => stub("validate"),
-        TodoCommand::Migrate(_) => stub("migrate"),
-        TodoCommand::MigrateJson(_) => stub("migrate-json"),
     }
 }
 
