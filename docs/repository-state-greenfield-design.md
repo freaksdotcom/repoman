@@ -742,8 +742,9 @@ excludes scheduled blocked records until their review time, and sorts by
 `sort_order` then ID. `--status` may be repeated to select multiple statuses.
 `--due-by` includes scheduled records due by that RFC 3339 timestamp or English
 date/time expression supported by `interim`, such as `tomorrow`, `7 days`, or
-`next friday`, and defaults to now. The non-listing subcommands are parsed but
-return `not implemented yet`.
+`next friday`, and defaults to now. `todo add TITLE` accepts `--id`,
+`--description`, `--owner`, `--tag`, and `--order`. The remaining non-listing
+subcommands are parsed but return `not implemented yet`.
 
 `init` is the only command that creates a missing database. Every other command
 fails with `state-store-uninitialized` when the database is absent.

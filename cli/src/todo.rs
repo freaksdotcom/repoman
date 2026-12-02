@@ -1,5 +1,6 @@
 //! `repository-state todo` command.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -7,7 +8,7 @@ use anyhow::{Context, anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use repository_state_domain::{
-    BlockReason, RecordInfo, RecordTags, RepositoryKey, Status, TerminalReason, Todo, TodoId,
+    BlockReason, RecordInfo, RecordTags, RepositoryKey, Status, Tags, TerminalReason, Todo, TodoId,
 };
 use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
@@ -28,8 +29,8 @@ pub enum TodoCommand {
     Show(ReadArgs),
     /// List task summaries.
     List(ReadArgs),
-    /// Add a task. Not implemented yet.
-    Add(StubArgs),
+    /// Add a task.
+    Add(AddArgs),
     /// Edit a task. Not implemented yet.
     Edit(StubArgs),
     /// Claim a task. Not implemented yet.
@@ -98,6 +99,28 @@ pub struct StubArgs {
     pub args: Vec<String>,
 }
 
+/// Arguments for `todo add`.
+#[derive(Debug, Args)]
+pub struct AddArgs {
+    /// Task title.
+    pub title: String,
+    /// Explicit task ID. Defaults to a slug derived from the title.
+    #[arg(long = "id", value_name = "ID")]
+    pub id: Option<String>,
+    /// Task description.
+    #[arg(long, default_value = "")]
+    pub description: String,
+    /// Task owner. Setting an owner starts the task.
+    #[arg(long)]
+    pub owner: Option<String>,
+    /// Task tag. Repeat for multiple tags.
+    #[arg(long = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
+    /// Explicit sort order. Defaults to the next multiple of ten.
+    #[arg(long)]
+    pub order: Option<i64>,
+}
+
 enum OutputMode {
     Summary,
     Full,
@@ -120,7 +143,7 @@ pub fn run(
         TodoCommand::Read(args) | TodoCommand::Show(args) => {
             run_read(repo, db, json, args, OutputMode::Full)
         }
-        TodoCommand::Add(_) => stub("add"),
+        TodoCommand::Add(args) => run_add(repo, db, json, args),
         TodoCommand::Edit(_) => stub("edit"),
         TodoCommand::Claim(_) => stub("claim"),
         TodoCommand::Block(_) => stub("block"),
@@ -190,6 +213,161 @@ fn run_read(
         write_stdout(&human_list(&entries, args.all_repos))?;
     }
     Ok(())
+}
+
+fn run_add(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: AddArgs,
+) -> anyhow::Result<()> {
+    let database_path = match db {
+        Some(path) => path,
+        None => config::default_state_database_path()?,
+    };
+    if !database_path.exists() {
+        bail!(
+            "database does not exist at {}; run repository-state init",
+            database_path.display()
+        );
+    }
+    let repository_key = resolve_repository_key(repo)?;
+    let mut store = SqliteStore::open(&database_path)
+        .with_context(|| format!("open database {}", database_path.display()))?;
+    let todo = create_todo(&mut store, &repository_key, args)?;
+    if json {
+        write_stdout(&serde_json::to_string_pretty(&todo_record(&todo, None))?)?;
+    } else {
+        write_stdout(&format!("added {}  {}\n", todo.id(), todo.title()))?;
+    }
+    Ok(())
+}
+
+fn create_todo(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: AddArgs,
+) -> anyhow::Result<Todo> {
+    let title = args.title.trim();
+    let title_len = title.chars().count();
+    if !(1..=200).contains(&title_len) {
+        bail!("title must contain 1-200 characters");
+    }
+    let id = match args.id {
+        Some(id) => {
+            validate_id(&id, "task ID")?;
+            id
+        }
+        None => slugify(title)?,
+    };
+    if store.todo(repository, &TodoId::new(&id))?.is_some() {
+        bail!("task ID already exists: {id}");
+    }
+    let order = match args.order {
+        Some(order) if order >= 0 => order,
+        Some(_) => bail!("order must be non-negative"),
+        None => next_order(store, repository)?,
+    };
+    let owner = args
+        .owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|owner| !owner.is_empty())
+        .map(ToOwned::to_owned);
+    let now = Utc::now();
+    let mut todo = Todo::new(TodoId::new(&id), title, now);
+    todo.set_description(args.description.trim());
+    todo.set_tags(normalize_tags(args.tags)?);
+    todo.set_sort_order(order);
+    if let Some(owner) = owner {
+        todo.set_owner(Some(owner));
+        todo.set_status(Status::Active);
+        todo.set_started_at(Some(now));
+    }
+    Ok(store.save_todo(repository, todo, None)?)
+}
+
+fn next_order(store: &SqliteStore, repository: &RepositoryKey) -> anyhow::Result<i64> {
+    let filter = RecordFilter {
+        include_removed: true,
+        ..RecordFilter::default()
+    };
+    Ok(store
+        .todos(repository, &filter)?
+        .iter()
+        .map(|todo| todo.sort_order)
+        .max()
+        .unwrap_or(0)
+        + 10)
+}
+
+fn slugify(title: &str) -> anyhow::Result<String> {
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for character in title.chars().flat_map(char::to_lowercase) {
+        if character.is_ascii_lowercase() || character.is_ascii_digit() {
+            if pending_dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            pending_dash = false;
+            slug.push(character);
+            if slug.len() >= 64 {
+                break;
+            }
+        } else if !slug.is_empty() {
+            pending_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        bail!("title does not produce a usable task ID; pass --id");
+    }
+    validate_id(&slug, "task ID")?;
+    Ok(slug)
+}
+
+fn normalize_tags(values: Vec<String>) -> anyhow::Result<Tags> {
+    let mut tags = BTreeSet::new();
+    for value in values {
+        tags.insert(normalize_tag(&value)?);
+    }
+    Ok(Tags::from(tags))
+}
+
+fn normalize_tag(value: &str) -> anyhow::Result<String> {
+    let mut normalized = String::new();
+    let mut pending_dash = false;
+    for character in value.trim().chars().flat_map(char::to_lowercase) {
+        if character.is_ascii_lowercase() || character.is_ascii_digit() {
+            if pending_dash && !normalized.is_empty() {
+                normalized.push('-');
+            }
+            pending_dash = false;
+            normalized.push(character);
+        } else if character.is_whitespace() || character == '_' || character == '-' {
+            pending_dash = true;
+        } else {
+            bail!("tag must normalize to lowercase letters, digits, or internal hyphens");
+        }
+    }
+    let normalized = normalized.trim_matches('-').to_string();
+    validate_id(&normalized, "tag")?;
+    Ok(normalized)
+}
+
+fn validate_id(value: &str, label: &str) -> anyhow::Result<()> {
+    let bytes = value.as_bytes();
+    let valid = (1..=64).contains(&bytes.len())
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-');
+    if valid {
+        Ok(())
+    } else {
+        bail!("{label} must contain 1-64 lowercase letters, digits, or internal hyphens")
+    }
 }
 
 fn read_exact(
@@ -668,5 +846,78 @@ mod tests {
     #[test]
     fn rejects_invalid_due_by() {
         assert!(parse_due_by_with("not a date", at(0)).is_err());
+    }
+
+    #[test]
+    fn slugify_normalizes_title() {
+        assert_eq!(slugify("Fix the bug!").unwrap(), "fix-the-bug");
+        assert!(slugify("!!!").is_err());
+    }
+
+    #[test]
+    fn normalize_tag_lowercases_and_replaces_separators() {
+        assert_eq!(normalize_tag("Backend_Ops").unwrap(), "backend-ops");
+        assert!(normalize_tag("bad/tag").is_err());
+    }
+
+    #[test]
+    fn create_todo_sets_defaults_and_owner_state() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let first = create_todo(
+            &mut store,
+            &repository,
+            AddArgs {
+                title: "First task".to_owned(),
+                id: None,
+                description: " Details ".to_owned(),
+                owner: None,
+                tags: vec!["Backend Ops".to_owned()],
+                order: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(first.id(), &TodoId::new("first-task"));
+        assert_eq!(first.status(), &Status::Open);
+        assert_eq!(first.description(), "Details");
+        assert_eq!(first.sort_order, 10);
+        assert_eq!(
+            first.tags().iter().map(String::as_str).collect::<Vec<_>>(),
+            ["backend-ops"]
+        );
+
+        let second = create_todo(
+            &mut store,
+            &repository,
+            AddArgs {
+                title: "Second task".to_owned(),
+                id: Some("second".to_owned()),
+                description: String::new(),
+                owner: Some("alice".to_owned()),
+                tags: Vec::new(),
+                order: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(second.status(), &Status::Active);
+        assert_eq!(second.owner(), Some("alice"));
+        assert!(second.meta().started_at().is_some());
+        assert_eq!(second.sort_order, 20);
+    }
+
+    #[test]
+    fn create_todo_rejects_duplicate_id() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let args = || AddArgs {
+            title: "Task".to_owned(),
+            id: Some("t1".to_owned()),
+            description: String::new(),
+            owner: None,
+            tags: Vec::new(),
+            order: None,
+        };
+        create_todo(&mut store, &repository, args()).unwrap();
+        assert!(create_todo(&mut store, &repository, args()).is_err());
     }
 }
