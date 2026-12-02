@@ -157,7 +157,7 @@ impl ImportedArchive {
     pub fn link_record_count(&self) -> usize {
         self.links
             .iter()
-            .map(|record| record.record.link_id.as_str())
+            .map(|record| record.record.link_id().as_str())
             .collect::<HashSet<_>>()
             .len()
     }
@@ -166,7 +166,7 @@ impl ImportedArchive {
     pub fn live_link_count(&self) -> usize {
         self.links
             .iter()
-            .filter(|record| record.current && record.record.status.is_live())
+            .filter(|record| record.current && record.record.meta.status.is_live())
             .count()
     }
 
@@ -311,17 +311,15 @@ impl LinkHistory {
                 state.live = true;
                 state.last_legacy = legacy.clone();
                 let original = make_original(event, &legacy, include_original);
-                let link = Link {
-                    link_id: link_id.clone(),
-                    revision,
-                    status: Status::Active,
-                    source: state.source.clone(),
-                    target: state.target.clone(),
-                    link_type: state.link_type,
-                    created_at: state.first_seen,
-                    updated_at: occurred_at,
-                    started_at: Some(state.first_seen),
-                };
+                let mut link = Link::with_id(
+                    link_id.clone(),
+                    state.source.clone(),
+                    state.target.clone(),
+                    state.link_type,
+                    state.first_seen,
+                );
+                link.revision = revision;
+                link.meta.updated_at = occurred_at;
                 (original, link)
             };
             self.push_link(&key.repository_key, original, link);
@@ -339,17 +337,16 @@ impl LinkHistory {
                 state.last_revision = Some(revision);
                 state.live = false;
                 let original = make_original(event, &state.last_legacy, include_original);
-                let link = Link {
-                    link_id: link_id.clone(),
-                    revision,
-                    status: Status::terminal(occurred_at, TerminalReason::Removed),
-                    source: state.source.clone(),
-                    target: state.target.clone(),
-                    link_type: state.link_type,
-                    created_at: state.first_seen,
-                    updated_at: occurred_at,
-                    started_at: Some(state.first_seen),
-                };
+                let mut link = Link::with_id(
+                    link_id.clone(),
+                    state.source.clone(),
+                    state.target.clone(),
+                    state.link_type,
+                    state.first_seen,
+                );
+                link.revision = revision;
+                link.meta.status = Status::terminal(occurred_at, TerminalReason::Removed);
+                link.meta.updated_at = occurred_at;
                 (original, link)
             };
             self.push_link(&key.repository_key, original, link);
@@ -359,7 +356,7 @@ impl LinkHistory {
 
     fn push_link(&mut self, repository_key: &str, original: Option<OriginalRecord>, link: Link) {
         let index = self.snapshots.len();
-        self.latest.insert(link.link_id.clone(), index);
+        self.latest.insert(link.link_id().clone(), index);
         self.snapshots.push(ImportedRecord {
             repository_key: repository_key.to_owned(),
             current: false,
@@ -380,9 +377,9 @@ impl LinkHistory {
                 .cmp(&right.repository_key)
                 .then_with(|| {
                     left.record
-                        .link_id
+                        .link_id()
                         .as_str()
-                        .cmp(right.record.link_id.as_str())
+                        .cmp(right.record.link_id().as_str())
                 })
                 .then_with(|| left.record.revision.get().cmp(&right.record.revision.get()))
         });
@@ -917,10 +914,10 @@ mod tests {
         assert_eq!(archive.links.len(), 1);
         assert!(archive.links[0].current);
         let link = &archive.links[0].record;
-        assert_eq!(link.status, Status::Active);
+        assert_eq!(link.meta.status, Status::Active);
         assert_eq!(link.revision, Revision::FIRST);
-        assert_eq!(link.source.domain, LinkDomain::Plan);
-        assert_eq!(link.target.domain, LinkDomain::Context);
+        assert_eq!(link.source().domain, LinkDomain::Plan);
+        assert_eq!(link.target().domain, LinkDomain::Context);
         assert_eq!(archive.link_record_count(), 1);
         assert_eq!(archive.live_link_count(), 1);
         let index = LinkIndex::new(
@@ -928,7 +925,7 @@ mod tests {
                 .links
                 .iter()
                 .filter(|record| record.repository_key == "repo1")
-                .filter(|record| record.current && record.record.status.is_live())
+                .filter(|record| record.current && record.record.meta.status.is_live())
                 .map(|record| record.record.clone()),
         );
         let plan_ref = RecordRef::new(LinkDomain::Plan, "p1");
@@ -1003,21 +1000,21 @@ mod tests {
             .with_timezone(&Utc);
         let live = &archive.links[0];
         assert!(!live.current);
-        assert_eq!(live.record.status, Status::Active);
+        assert_eq!(live.record.meta.status, Status::Active);
         assert_eq!(live.record.revision, Revision::FIRST);
-        assert_eq!(live.record.created_at, at_0);
-        assert_eq!(live.record.updated_at, at_0);
+        assert_eq!(live.record.created_at(), at_0);
+        assert_eq!(live.record.updated_at(), at_0);
         assert_eq!(live.record.terminal_at(), None);
 
         let removed = &archive.links[1];
         assert!(removed.current);
         assert_eq!(
-            removed.record.status,
+            removed.record.meta.status,
             Status::terminal(at_1, TerminalReason::Removed)
         );
         assert_eq!(removed.record.revision.get(), 2);
-        assert_eq!(removed.record.created_at, at_0);
-        assert_eq!(removed.record.updated_at, at_1);
+        assert_eq!(removed.record.created_at(), at_0);
+        assert_eq!(removed.record.updated_at(), at_1);
         assert_eq!(removed.record.terminal_at(), Some(at_1));
     }
 

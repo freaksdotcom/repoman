@@ -661,7 +661,7 @@ impl RecordStore for SqliteStore {
         let current = transaction
             .query_row(
                 "SELECT revision, status, terminal_at, terminal_reason FROM link_snapshots WHERE repository_id = ?1 AND link_id = ?2 ORDER BY revision DESC LIMIT 1",
-                params![repository_id, link.link_id.as_str()],
+                params![repository_id, link.link_id().as_str()],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
@@ -673,7 +673,7 @@ impl RecordStore for SqliteStore {
             )
             .optional()?;
         let (next_revision, previous) =
-            next_snapshot_revision(current, expected_revision, &link.status)?;
+            next_snapshot_revision(current, expected_revision, &link.meta.status)?;
         link.revision = next_revision;
 
         insert_link_snapshot(
@@ -688,11 +688,11 @@ impl RecordStore for SqliteStore {
             repository_id,
             ChangeEntry {
                 domain: "link",
-                record_id: link.link_id.as_str(),
+                record_id: link.link_id().as_str(),
                 revision: next_revision,
-                action: link_action(previous.as_ref(), &link.status),
+                action: link_action(previous.as_ref(), &link.meta.status),
             },
-            link.updated_at,
+            link.meta.updated_at,
             ConflictPolicy::Append,
         )?;
         transaction.commit()?;
@@ -975,25 +975,26 @@ fn link_from_row(row: LinkRow) -> Result<Link, SqliteStoreError> {
     let link_type = LinkType::from_text(&row.link_type).ok_or_else(|| {
         SqliteStoreError::Invalid(format!("invalid link type {:?}", row.link_type))
     })?;
-    Ok(Link {
-        link_id: LinkId::new(row.link_id),
-        revision: revision_from_i64(row.revision)?,
-        status: status_from_row(
-            &row.status,
-            row.terminal_at.as_deref(),
-            row.terminal_reason.as_deref(),
-            row.blocking_reason.as_deref(),
-            row.blocked_by_domain.as_deref(),
-            row.blocked_by_id.as_deref(),
-            row.review_after.as_deref(),
-        )?,
-        source: RecordRef::new(source_domain, row.source_id),
-        target: RecordRef::new(target_domain, row.target_id),
+    let mut link = Link::with_id(
+        LinkId::new(row.link_id),
+        RecordRef::new(source_domain, row.source_id),
+        RecordRef::new(target_domain, row.target_id),
         link_type,
-        created_at: parse_time(&row.created_at)?,
-        updated_at: parse_time(&row.updated_at)?,
-        started_at: opt_time(row.started_at.as_deref())?,
-    })
+        parse_time(&row.created_at)?,
+    );
+    link.revision = revision_from_i64(row.revision)?;
+    link.meta.status = status_from_row(
+        &row.status,
+        row.terminal_at.as_deref(),
+        row.terminal_reason.as_deref(),
+        row.blocking_reason.as_deref(),
+        row.blocked_by_domain.as_deref(),
+        row.blocked_by_id.as_deref(),
+        row.review_after.as_deref(),
+    )?;
+    link.meta.updated_at = parse_time(&row.updated_at)?;
+    link.meta.started_at = opt_time(row.started_at.as_deref())?;
+    Ok(link)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1191,7 +1192,7 @@ fn insert_link_snapshot(
     revision: Revision,
     conflict: ConflictPolicy,
 ) -> Result<bool, SqliteStoreError> {
-    let block = stored_block(&link.status);
+    let block = stored_block(&link.meta.status);
     let sql = format!(
         "INSERT INTO link_snapshots (
             repository_id, link_id, revision, status, blocking_reason, review_after,
@@ -1205,23 +1206,26 @@ fn insert_link_snapshot(
         &sql,
         params![
             repository_id,
-            link.link_id.as_str(),
+            link.link_id().as_str(),
             revision.get() as i64,
-            link.status.as_str(),
+            link.meta.status.as_str(),
             block.reason,
             block.review_after,
             block.domain,
             block.id,
-            link.source.domain.as_str(),
-            &link.source.id,
-            link.target.domain.as_str(),
-            &link.target.id,
-            link.link_type.as_str(),
-            format_time(link.created_at),
-            format_time(link.updated_at),
-            link.started_at.map(format_time),
-            link.status.terminal_at().map(format_time),
-            link.status.terminal_reason().map(|reason| reason.as_str()),
+            link.source().domain.as_str(),
+            &link.source().id,
+            link.target().domain.as_str(),
+            &link.target().id,
+            link.link_type().as_str(),
+            format_time(link.meta.created_at),
+            format_time(link.meta.updated_at),
+            link.meta.started_at.map(format_time),
+            link.meta.status.terminal_at().map(format_time),
+            link.meta
+                .status
+                .terminal_reason()
+                .map(|reason| reason.as_str()),
         ],
     )?;
     Ok(inserted > 0)
@@ -1764,18 +1768,13 @@ mod tests {
 
         let source = RecordRef::new(LinkDomain::Plan, "p1");
         let target = RecordRef::new(LinkDomain::Context, "c1");
-        let link_id = LinkId::derive(&repository, &source, &target, LinkType::References);
-        let link = Link {
-            link_id,
-            revision: Revision::FIRST,
-            status: Status::Active,
-            source: source.clone(),
-            target: target.clone(),
-            link_type: LinkType::References,
-            created_at: at(0),
-            updated_at: at(0),
-            started_at: Some(at(0)),
-        };
+        let link = Link::new(
+            &repository,
+            source.clone(),
+            target.clone(),
+            LinkType::References,
+            at(0),
+        );
         store.save_link(&repository, link, None).unwrap();
 
         let plan = store
@@ -2058,23 +2057,18 @@ mod tests {
         let repository = RepositoryKey::new("repo1");
         let source = RecordRef::plan(&PlanId::new("p1"));
         let target = RecordRef::todo(&TodoId::new("t1"));
-        let link_id = LinkId::derive(&repository, &source, &target, LinkType::References);
-        let mut link = Link {
-            link_id,
-            revision: Revision::FIRST,
-            status: Status::Active,
-            source: source.clone(),
-            target: target.clone(),
-            link_type: LinkType::References,
-            created_at: at(0),
-            updated_at: at(0),
-            started_at: Some(at(0)),
-        };
+        let mut link = Link::new(
+            &repository,
+            source.clone(),
+            target.clone(),
+            LinkType::References,
+            at(0),
+        );
         store.save_link(&repository, link.clone(), None).unwrap();
         assert_eq!(store.links_from(&repository, &source).unwrap().len(), 1);
 
-        link.status = Status::terminal(at(1), TerminalReason::Removed);
-        link.updated_at = at(1);
+        link.meta.status = Status::terminal(at(1), TerminalReason::Removed);
+        link.meta.updated_at = at(1);
         let removed = store
             .save_link(&repository, link, Some(Revision::FIRST))
             .unwrap();
@@ -2083,8 +2077,8 @@ mod tests {
         assert!(store.links_to(&repository, &target).unwrap().is_empty());
 
         let mut restored = removed;
-        restored.status = Status::Active;
-        restored.updated_at = at(2);
+        restored.meta.status = Status::Active;
+        restored.meta.updated_at = at(2);
         let restored = store
             .save_link(
                 &repository,

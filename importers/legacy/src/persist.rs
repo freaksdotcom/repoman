@@ -113,7 +113,7 @@ mod tests {
     use super::*;
     use chrono::{DateTime, Utc};
     use repository_state_domain::{
-        ChangeAction, Link, LinkDomain, LinkId, LinkType, PlanId, RecordRef, Status, Todo, TodoId,
+        ChangeAction, Link, LinkDomain, LinkType, PlanId, RecordRef, Todo, TodoId,
     };
     use repository_state_store::RecordStore;
 
@@ -161,22 +161,13 @@ mod tests {
                     let repository = RepositoryKey::new("repo1");
                     let source = RecordRef::plan(&PlanId::new("p1"));
                     let target = RecordRef::todo(&TodoId::new("t1"));
-                    Link {
-                        link_id: LinkId::derive(
-                            &repository,
-                            &source,
-                            &target,
-                            LinkType::References,
-                        ),
-                        revision: Revision::FIRST,
-                        status: Status::Active,
-                        source: source.clone(),
-                        target: target.clone(),
-                        link_type: LinkType::References,
-                        created_at: at,
-                        updated_at: at,
-                        started_at: Some(at),
-                    }
+                    Link::new(
+                        &repository,
+                        source.clone(),
+                        target.clone(),
+                        LinkType::References,
+                        at,
+                    )
                 },
             }],
         };

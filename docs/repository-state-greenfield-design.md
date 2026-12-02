@@ -533,7 +533,7 @@ through the normal domain commands before acting on it.
 
 ## Common Metadata
 
-Todos, context topics, plans, and plan steps share one metadata value:
+Todos, context topics, plans, plan steps, and links share one metadata value:
 
 - `id`, mapped to the domain-specific key column in storage
 - `title`
@@ -541,8 +541,7 @@ Todos, context topics, plans, and plan steps share one metadata value:
 - `created_at`, `updated_at`, and `started_at`
 
 `RecordInfo` exposes `id`, `title`, and `status`; `RecordTimestamps` exposes the
-three timestamp fields plus `terminal_at()`. `title()` returns `Cow<'_, str>`:
-stored titles borrow, and derived titles own their value.
+three timestamp fields plus `terminal_at()`. `title()` returns `Cow<'_, str>`.
 
 `RecordLifecycle` is implemented for every `RecordInfo` type and exposes
 `is_live`, `is_terminal`, `is_removed`, `is_completed`, and `is_cancelled`.
@@ -558,7 +557,8 @@ links do not carry tags and do not implement it.
 text or a `RecordRef` with an optional note. This lets any metadata-backed
 record reference the work that blocks it without adding a separate link record.
 
-Links derive their title from the link type and endpoints. Repositories are
+Link constructors and endpoint setters maintain a stored title derived from the
+link type and endpoints, so links use the shared metadata fields. Repositories are
 identity rows without a lifecycle status and keep their own shape.
 
 ## Store Interface

@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -7,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    PlanId, RecordInfo, RecordRevision, RecordTimestamps, RepositoryKey, Revision, Status, TodoId,
-    TopicId,
+    PlanId, RecordMeta, RecordRevision, RepositoryKey, Revision, Status, TodoId, TopicId,
+    impl_record_access,
 };
 
 /// Domain of one endpoint of a link.
@@ -180,59 +179,113 @@ impl fmt::Display for LinkId {
 }
 
 /// One full revision of a link between two records.
+///
+/// The metadata title is derived from `source`, `target`, and `link_type`.
+/// Use the endpoint setters rather than editing `meta.title` directly so the
+/// stored title stays consistent with those fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
-    pub link_id: LinkId,
+    /// Shared identity, title, status, and timestamps.
+    #[serde(flatten)]
+    pub meta: RecordMeta<LinkId>,
+    /// Per-record snapshot revision.
     pub revision: Revision,
-    pub status: Status,
-    pub source: RecordRef,
-    pub target: RecordRef,
-    pub link_type: LinkType,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
+    /// Source endpoint of the relationship.
+    source: RecordRef,
+    /// Target endpoint of the relationship.
+    target: RecordRef,
+    /// Kind of relationship between the endpoints.
+    link_type: LinkType,
 }
 
-impl RecordInfo for Link {
-    type Id = LinkId;
-
-    fn id(&self) -> &Self::Id {
-        &self.link_id
+impl Link {
+    /// Creates a live first-revision link and derives its identifier and title.
+    pub fn new(
+        repository_key: &RepositoryKey,
+        source: RecordRef,
+        target: RecordRef,
+        link_type: LinkType,
+        created_at: DateTime<Utc>,
+    ) -> Self {
+        let link_id = LinkId::derive(repository_key, &source, &target, link_type);
+        Self::with_id(link_id, source, target, link_type, created_at)
     }
 
-    fn title(&self) -> Cow<'_, str> {
-        Cow::Owned(format!(
-            "{}:{} {} {}:{}",
-            self.source.domain.as_str(),
-            self.source.id,
-            self.link_type.as_str(),
-            self.target.domain.as_str(),
-            self.target.id
-        ))
+    /// Creates a live first-revision link from an existing identifier.
+    pub fn with_id(
+        link_id: LinkId,
+        source: RecordRef,
+        target: RecordRef,
+        link_type: LinkType,
+        created_at: DateTime<Utc>,
+    ) -> Self {
+        let title = link_title(&source, &target, link_type);
+        let mut meta = RecordMeta::new(link_id, title, Status::Active, created_at);
+        meta.started_at = Some(created_at);
+        Self {
+            meta,
+            revision: Revision::FIRST,
+            source,
+            target,
+            link_type,
+        }
     }
 
-    fn status(&self) -> &Status {
-        &self.status
+    /// Returns the deterministic link identifier.
+    pub fn link_id(&self) -> &LinkId {
+        &self.meta.id
+    }
+
+    /// Returns the source endpoint.
+    pub fn source(&self) -> &RecordRef {
+        &self.source
+    }
+
+    /// Returns the target endpoint.
+    pub fn target(&self) -> &RecordRef {
+        &self.target
+    }
+
+    /// Returns the relationship type.
+    pub fn link_type(&self) -> LinkType {
+        self.link_type
+    }
+
+    /// Replaces the source endpoint and refreshes the title.
+    pub fn set_source(&mut self, source: RecordRef) {
+        self.source = source;
+        self.refresh_title();
+    }
+
+    /// Replaces the target endpoint and refreshes the title.
+    pub fn set_target(&mut self, target: RecordRef) {
+        self.target = target;
+        self.refresh_title();
+    }
+
+    /// Replaces the relationship type and refreshes the title.
+    pub fn set_link_type(&mut self, link_type: LinkType) {
+        self.link_type = link_type;
+        self.refresh_title();
+    }
+
+    fn refresh_title(&mut self) {
+        self.meta.title = link_title(&self.source, &self.target, self.link_type);
     }
 }
 
-impl RecordTimestamps for Link {
-    fn created_at(&self) -> DateTime<Utc> {
-        self.created_at
-    }
-
-    fn updated_at(&self) -> DateTime<Utc> {
-        self.updated_at
-    }
-
-    fn started_at(&self) -> Option<DateTime<Utc>> {
-        self.started_at
-    }
-
-    fn terminal_at(&self) -> Option<DateTime<Utc>> {
-        self.status.terminal_at()
-    }
+fn link_title(source: &RecordRef, target: &RecordRef, link_type: LinkType) -> String {
+    format!(
+        "{}:{} {} {}:{}",
+        source.domain.as_str(),
+        source.id,
+        link_type.as_str(),
+        target.domain.as_str(),
+        target.id
+    )
 }
+
+impl_record_access!(Link, LinkId);
 
 impl RecordRevision for Link {
     fn revision(&self) -> Revision {
@@ -310,6 +363,7 @@ impl LinkLookup for LinkIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{RecordInfo, RecordTimestamps};
 
     fn endpoints() -> (RepositoryKey, RecordRef, RecordRef) {
         (
@@ -351,19 +405,8 @@ mod tests {
 
     fn link(source: RecordRef, target: RecordRef, link_type: LinkType) -> Link {
         let key = RepositoryKey::new("abc123");
-        let link_id = LinkId::derive(&key, &source, &target, link_type);
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
-        Link {
-            link_id,
-            revision: Revision::FIRST,
-            status: Status::Active,
-            source,
-            target,
-            link_type,
-            created_at: at,
-            updated_at: at,
-            started_at: None,
-        }
+        Link::new(&key, source, target, link_type, at)
     }
 
     #[test]
@@ -389,17 +432,7 @@ mod tests {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let (key, source, target) = endpoints();
         let link_id = LinkId::derive(&key, &source, &target, LinkType::Tracks);
-        let link = Link {
-            link_id: link_id.clone(),
-            revision: Revision::FIRST,
-            status: Status::Active,
-            source,
-            target,
-            link_type: LinkType::Tracks,
-            created_at: at,
-            updated_at: at,
-            started_at: Some(at),
-        };
+        let link = Link::new(&key, source, target, LinkType::Tracks, at);
         assert_eq!(link.id(), &link_id);
         assert_eq!(link.title().as_ref(), "plan:p1 tracks todo:t1");
         assert_eq!(link.status(), &Status::Active);
@@ -408,5 +441,16 @@ mod tests {
         assert_eq!(link.started_at(), Some(at));
         assert_eq!(link.terminal_at(), None);
         assert_eq!(link.revision(), Revision::FIRST);
+    }
+
+    #[test]
+    fn endpoint_setters_refresh_the_derived_title() {
+        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
+        let (key, source, target) = endpoints();
+        let mut link = Link::new(&key, source, target, LinkType::Tracks, at);
+        link.set_target(RecordRef::todo(&TodoId::new("t2")));
+        assert_eq!(link.title().as_ref(), "plan:p1 tracks todo:t2");
+        link.set_link_type(LinkType::References);
+        assert_eq!(link.title().as_ref(), "plan:p1 references todo:t2");
     }
 }

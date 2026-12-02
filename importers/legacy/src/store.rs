@@ -265,7 +265,7 @@ fn link_index(archive: &ImportedArchive, repository: &RepositoryKey) -> LinkInde
             .links
             .iter()
             .filter(|record| record.repository_key == repository.as_str())
-            .filter(|record| record.current && record.record.status.is_live())
+            .filter(|record| record.current && record.record.meta.status.is_live())
             .map(|record| record.record.clone()),
     )
 }
