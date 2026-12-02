@@ -1,29 +1,34 @@
-use std::ops::Deref;
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-/// Ordered labels attached to a record.
+/// Ordered, unique labels attached to a record.
 ///
-/// The inner vector is private so callers cannot mutate a record's tags without
-/// replacing the whole value through its setter.
+/// The inner set is private so callers cannot mutate a record's tags without
+/// going through the newtype's mutators or replacing the whole value.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Tags(Vec<String>);
+pub struct Tags(BTreeSet<String>);
 
 impl Tags {
-    /// Wraps a list of tag strings.
-    pub fn new(tags: Vec<String>) -> Self {
-        Self(tags)
-    }
-
-    /// Returns the tags as a slice.
-    pub fn as_slice(&self) -> &[String] {
+    /// Returns the tags as a set.
+    pub fn as_set(&self) -> &BTreeSet<String> {
         &self.0
     }
 
-    /// Returns the tags as an owned vector.
-    pub fn into_vec(self) -> Vec<String> {
-        self.0
+    /// Adds a tag and returns true when it was not already present.
+    pub fn add(&mut self, tag: impl Into<String>) -> bool {
+        self.0.insert(tag.into())
+    }
+
+    /// Removes a tag and returns true when it was present.
+    pub fn remove(&mut self, tag: &str) -> bool {
+        self.0.remove(tag)
+    }
+
+    /// Returns true when the tag is present.
+    pub fn contains(&self, tag: &str) -> bool {
+        self.0.contains(tag)
     }
 
     /// Returns true when no tags are present.
@@ -37,26 +42,30 @@ impl Tags {
     }
 
     /// Iterates over the tags.
-    pub fn iter(&self) -> std::slice::Iter<'_, String> {
+    pub fn iter(&self) -> std::collections::btree_set::Iter<'_, String> {
         self.0.iter()
-    }
-}
-
-impl Deref for Tags {
-    type Target = [String];
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
     }
 }
 
 impl From<Vec<String>> for Tags {
     fn from(value: Vec<String>) -> Self {
+        Self(value.into_iter().collect())
+    }
+}
+
+impl From<BTreeSet<String>> for Tags {
+    fn from(value: BTreeSet<String>) -> Self {
         Self(value)
     }
 }
 
 impl From<Tags> for Vec<String> {
+    fn from(value: Tags) -> Self {
+        value.0.into_iter().collect()
+    }
+}
+
+impl From<Tags> for BTreeSet<String> {
     fn from(value: Tags) -> Self {
         value.0
     }
@@ -70,14 +79,24 @@ mod tests {
     fn tags_serialize_as_a_plain_array() {
         let tags = Tags::from(vec!["ops".to_owned(), "backend".to_owned()]);
         let value = serde_json::to_value(&tags).unwrap();
-        assert_eq!(value, serde_json::json!(["ops", "backend"]));
-        assert_eq!(tags.as_slice(), ["ops", "backend"]);
+        assert_eq!(value, serde_json::json!(["backend", "ops"]));
+        assert_eq!(
+            tags.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["backend", "ops"]
+        );
     }
 
     #[test]
-    fn tags_deref_to_a_slice() {
-        let tags = Tags::from(vec!["ops".to_owned()]);
+    fn tags_add_and_remove_without_duplicates() {
+        let mut tags = Tags::from(vec!["ops".to_owned(), "ops".to_owned()]);
         assert_eq!(tags.len(), 1);
-        assert_eq!(tags.iter().next().map(String::as_str), Some("ops"));
+        assert!(!tags.add("ops".to_owned()));
+        assert!(tags.add("backend".to_owned()));
+        assert!(tags.remove("ops"));
+        assert!(!tags.remove("ops"));
+        assert_eq!(
+            tags.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["backend"]
+        );
     }
 }

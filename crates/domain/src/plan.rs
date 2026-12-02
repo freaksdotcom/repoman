@@ -280,6 +280,16 @@ impl Plan {
         self.tags = tags;
     }
 
+    /// Adds a tag and returns true when it was not already present.
+    pub fn add_tag(&mut self, tag: impl Into<String>) -> bool {
+        self.tags.add(tag)
+    }
+
+    /// Removes a tag and returns true when it was present.
+    pub fn remove_tag(&mut self, tag: &str) -> bool {
+        self.tags.remove(tag)
+    }
+
     fn sync_step_revisions(&mut self) {
         let revision = self.meta.revision();
         for step in &mut self.steps {
@@ -418,6 +428,9 @@ mod tests {
         assert_eq!(RecordOwner::owner(&plan), Some("alice@example.com"));
         assert_eq!(plan.cancellation_reason(), Some("cancelled"));
         assert_eq!(plan.verification(), Some("verified"));
-        assert_eq!(plan.tags().as_slice(), ["release"]);
+        assert_eq!(
+            plan.tags().iter().map(String::as_str).collect::<Vec<_>>(),
+            ["release"]
+        );
     }
 }

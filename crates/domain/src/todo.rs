@@ -121,6 +121,16 @@ impl Todo {
     pub fn set_tags(&mut self, tags: Tags) {
         self.tags = tags;
     }
+
+    /// Adds a tag and returns true when it was not already present.
+    pub fn add_tag(&mut self, tag: impl Into<String>) -> bool {
+        self.tags.add(tag)
+    }
+
+    /// Removes a tag and returns true when it was present.
+    pub fn remove_tag(&mut self, tag: &str) -> bool {
+        self.tags.remove(tag)
+    }
 }
 
 impl_record_access!(Todo, TodoId);
@@ -223,7 +233,21 @@ mod tests {
     #[test]
     fn tags_are_accessible_through_the_trait() {
         let todo = open_todo();
-        assert_eq!(todo.tags().as_slice(), ["backend"]);
+        assert_eq!(
+            todo.tags().iter().map(String::as_str).collect::<Vec<_>>(),
+            ["backend"]
+        );
+    }
+
+    #[test]
+    fn add_and_remove_tag_update_the_set() {
+        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
+        let mut todo = Todo::new(TodoId::new("t1"), "title", at);
+        assert!(todo.add_tag("ops".to_owned()));
+        assert!(!todo.add_tag("ops".to_owned()));
+        assert!(todo.remove_tag("ops"));
+        assert!(!todo.remove_tag("ops"));
+        assert!(todo.tags().is_empty());
     }
 
     #[test]
@@ -266,6 +290,9 @@ mod tests {
         assert_eq!(RecordOwner::owner(&todo), Some("alice@example.com"));
         assert_eq!(todo.sort_order(), 5);
         assert_eq!(todo.verification(), Some("tests pass"));
-        assert_eq!(todo.tags().as_slice(), ["ops"]);
+        assert_eq!(
+            todo.tags().iter().map(String::as_str).collect::<Vec<_>>(),
+            ["ops"]
+        );
     }
 }

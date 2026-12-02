@@ -77,6 +77,16 @@ impl FreeformRecord {
         self.tags = tags;
     }
 
+    /// Adds a tag and returns true when it was not already present.
+    pub fn add_tag(&mut self, tag: impl Into<String>) -> bool {
+        self.tags.add(tag)
+    }
+
+    /// Removes a tag and returns true when it was present.
+    pub fn remove_tag(&mut self, tag: &str) -> bool {
+        self.tags.remove(tag)
+    }
+
     /// Returns the stored owner text.
     pub fn owner(&self) -> Option<&str> {
         self.owner.as_deref()
@@ -167,7 +177,10 @@ mod tests {
         assert_eq!(record.body(), &serde_json::json!({"answer": 43}));
         assert_eq!(record.meta.title(), "Renamed");
         assert_eq!(record.meta.status(), &Status::Active);
-        assert_eq!(record.tags().as_slice(), ["ops"]);
+        assert_eq!(
+            record.tags().iter().map(String::as_str).collect::<Vec<_>>(),
+            ["ops"]
+        );
         assert_eq!(record.owner(), Some("alice@example.com"));
         assert_eq!(RecordOwner::owner(&record), Some("alice@example.com"));
     }

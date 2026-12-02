@@ -826,7 +826,10 @@ mod tests {
         assert_eq!(todo.description(), "Details");
         assert_eq!(todo.meta().status(), &Status::Open);
         assert_eq!(todo.meta().revision().get(), 1);
-        assert_eq!(todo.tags().as_slice(), ["a"]);
+        assert_eq!(
+            todo.tags().iter().map(String::as_str).collect::<Vec<_>>(),
+            ["a"]
+        );
         assert_eq!(archive.changes.len(), 1);
         let change = &archive.changes[0];
         assert_eq!(change.action, ChangeAction::Create);

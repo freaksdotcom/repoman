@@ -203,6 +203,16 @@ impl ContextTopic {
     pub fn set_tags(&mut self, tags: Tags) {
         self.tags = tags;
     }
+
+    /// Adds a tag and returns true when it was not already present.
+    pub fn add_tag(&mut self, tag: impl Into<String>) -> bool {
+        self.tags.add(tag)
+    }
+
+    /// Removes a tag and returns true when it was present.
+    pub fn remove_tag(&mut self, tag: &str) -> bool {
+        self.tags.remove(tag)
+    }
 }
 
 fn find_section<'a>(sections: &'a [ContextSection], id: &SectionId) -> Option<&'a ContextSection> {
@@ -357,7 +367,10 @@ mod tests {
         assert_eq!(topic.meta().title(), "New title");
         assert_eq!(topic.meta().status(), &Status::Blocked(BlockedState::new()));
         assert_eq!(topic.description(), "New summary");
-        assert_eq!(topic.tags().as_slice(), ["ops"]);
+        assert_eq!(
+            topic.tags().iter().map(String::as_str).collect::<Vec<_>>(),
+            ["ops"]
+        );
         assert_eq!(topic.sections().len(), 1);
     }
 
