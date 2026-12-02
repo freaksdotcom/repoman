@@ -701,6 +701,7 @@ current directory. `--all-repos` is available only on read commands. Mutations
 accept `--expected-revision` and `--request-id`.
 
 ```text
+repository-state diag [--repo PATH] [--db PATH] [--json]
 repository-state init
 repository-state bootstrap --owner OWNER [--changed-since CHANGE_ID]
 repository-state validate
@@ -722,6 +723,11 @@ repository-state plans add|edit|start|block|step|complete|cancel|remove|restore|
 repository-state link add|remove|list
 repository-state history show|prune
 ```
+
+`diag` reports the executable, current directory, environment, VCS discovery
+paths, origin URL, whether the repository key came from the origin or the local
+path, the exact locator that was hashed, and the database path and file status.
+It does not create or modify the database.
 
 `init` is the only command that creates a missing database. Every other command
 fails with `state-store-uninitialized` when the database is absent.

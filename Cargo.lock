@@ -470,6 +470,8 @@ dependencies = [
  "repository-state-domain",
  "repository-state-store",
  "repository-state-store-sqlite",
+ "serde",
+ "serde_json",
  "sha2",
  "thiserror",
 ]

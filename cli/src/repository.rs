@@ -1,11 +1,191 @@
 //! Repository identity discovery for Git and Jujutsu repositories.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use repository_state_domain::RepositoryKey;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+/// Diagnostics for one repository resolution attempt.
+#[derive(Debug, Serialize)]
+pub struct RepositoryDiagnostics {
+    /// Path supplied by the caller, before canonicalization.
+    pub start: PathBuf,
+    /// Canonical directory used for VCS lookup, when it was available.
+    pub search_start: PathBuf,
+    /// Canonical form of the supplied path, when it exists.
+    pub canonical_start: Option<PathBuf>,
+    /// Raw path reported by `jj git root`.
+    pub jj_git_root: Option<PathBuf>,
+    /// Raw path reported by `git rev-parse --git-common-dir`.
+    pub git_common_dir: Option<PathBuf>,
+    /// Raw `origin` remote URL, when configured.
+    pub origin_url: Option<String>,
+    /// Command family that provided the origin URL.
+    pub origin_source: Option<OriginSource>,
+    /// Credential-free normalized origin URL.
+    pub canonical_origin_url: Option<String>,
+    /// Normalized shared checkout path selected for the repository key.
+    pub identity_path: Option<PathBuf>,
+    /// Where the selected repository key came from.
+    pub key_source: RepositoryKeySource,
+    /// Exact locator hashed to produce the selected key.
+    pub key_material: Option<String>,
+    /// Key derived from the resolved local path.
+    pub path_key: Option<RepositoryKey>,
+    /// Key derived from the canonical origin URL.
+    pub origin_key: Option<RepositoryKey>,
+    /// Repository key derived from `identity_path`.
+    pub repository_key: Option<RepositoryKey>,
+    /// Resolution error, when no key could be derived.
+    pub error: Option<String>,
+}
+
+/// Source of the selected repository key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepositoryKeySource {
+    /// Key derived from the canonical origin URL.
+    Origin,
+    /// Key derived from the resolved local path.
+    Path,
+    /// No key could be derived.
+    Unavailable,
+}
+
+impl fmt::Display for RepositoryKeySource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Origin => "origin",
+            Self::Path => "path",
+            Self::Unavailable => "unavailable",
+        })
+    }
+}
+
+/// Command family that reported the origin URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginSource {
+    /// Origin reported by `jj git remote list`.
+    Jj,
+    /// Origin reported by `git remote get-url origin`.
+    Git,
+}
+
+impl fmt::Display for OriginSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Jj => "jj",
+            Self::Git => "git",
+        })
+    }
+}
+
+/// Collects the paths and result of local repository resolution.
+pub fn diagnose_local_repository(start: impl AsRef<Path>) -> RepositoryDiagnostics {
+    let start = start.as_ref().to_path_buf();
+    let canonical_start = std::fs::canonicalize(&start).ok();
+    let search_start = canonical_start
+        .as_deref()
+        .map(search_directory)
+        .unwrap_or_else(|| start.clone());
+    let jj_git_root = jj_git_root(&search_start);
+    let git_common_dir = git_common_dir(&search_start);
+    let origin = origin_remote(&search_start);
+
+    match local_repository_identity_path(&start) {
+        Ok(identity_path) => {
+            let path_locator = format!("path:{}", identity_path.display());
+            let path_key = repository_key(&path_locator);
+            match origin {
+                Some((origin_url, origin_source)) => {
+                    let canonical_origin_url = normalized_remote(&origin_url);
+                    let origin_key = repository_key(&canonical_origin_url);
+                    RepositoryDiagnostics {
+                        start,
+                        search_start,
+                        canonical_start,
+                        jj_git_root,
+                        git_common_dir,
+                        origin_url: Some(origin_url),
+                        origin_source: Some(origin_source),
+                        canonical_origin_url: Some(canonical_origin_url.clone()),
+                        identity_path: Some(identity_path),
+                        key_source: RepositoryKeySource::Origin,
+                        key_material: Some(canonical_origin_url),
+                        path_key: Some(path_key),
+                        origin_key: Some(origin_key.clone()),
+                        repository_key: Some(origin_key),
+                        error: None,
+                    }
+                }
+                None => RepositoryDiagnostics {
+                    start,
+                    search_start,
+                    canonical_start,
+                    jj_git_root,
+                    git_common_dir,
+                    origin_url: None,
+                    origin_source: None,
+                    canonical_origin_url: None,
+                    identity_path: Some(identity_path),
+                    key_source: RepositoryKeySource::Path,
+                    key_material: Some(path_locator),
+                    path_key: Some(path_key.clone()),
+                    origin_key: None,
+                    repository_key: Some(path_key),
+                    error: None,
+                },
+            }
+        }
+        Err(error) => {
+            let (origin_url, origin_source, canonical_origin_url, origin_key) = match origin {
+                Some((origin_url, origin_source)) => {
+                    let canonical_origin_url = normalized_remote(&origin_url);
+                    let origin_key = repository_key(&canonical_origin_url);
+                    (
+                        Some(origin_url),
+                        Some(origin_source),
+                        Some(canonical_origin_url),
+                        Some(origin_key),
+                    )
+                }
+                None => (None, None, None, None),
+            };
+            RepositoryDiagnostics {
+                start,
+                search_start,
+                canonical_start,
+                jj_git_root,
+                git_common_dir,
+                origin_url,
+                origin_source,
+                canonical_origin_url,
+                identity_path: None,
+                key_source: RepositoryKeySource::Unavailable,
+                key_material: None,
+                path_key: None,
+                origin_key,
+                repository_key: None,
+                error: Some(error.to_string()),
+            }
+        }
+    }
+}
+
+fn search_directory(path: &Path) -> PathBuf {
+    if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| path.to_path_buf())
+    }
+}
 
 /// Returns the shared local repository path used for a fallback repository key.
 ///
@@ -121,6 +301,147 @@ fn command_path(output: std::process::Output) -> Option<PathBuf> {
     }
 }
 
+fn origin_remote(start: &Path) -> Option<(String, OriginSource)> {
+    if let Some(url) = jj_origin_remote(start) {
+        return Some((url, OriginSource::Jj));
+    }
+    git_origin_remote(start).map(|url| (url, OriginSource::Git))
+}
+
+fn jj_origin_remote(start: &Path) -> Option<String> {
+    let output = Command::new("jj")
+        .args(["--repository"])
+        .arg(start)
+        .args([
+            "--ignore-working-copy",
+            "--no-pager",
+            "--color",
+            "never",
+            "git",
+            "remote",
+            "list",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8(output.stdout).ok()?;
+    for line in stdout.lines() {
+        let Some((name, url)) = line.split_once(' ') else {
+            continue;
+        };
+        let url = url.trim();
+        if name == "origin" && !url.is_empty() {
+            return Some(url.to_owned());
+        }
+    }
+    None
+}
+
+fn git_origin_remote(start: &Path) -> Option<String> {
+    let output = Command::new("git")
+        .args(["-C"])
+        .arg(start)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8(output.stdout).ok()?;
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
+/// Returns a credential-free canonical locator for one remote URL.
+///
+/// SSH and HTTPS remotes for the same host and path normalize to the same
+/// `host/path` form. Default ports and a trailing `.git` are removed.
+pub fn normalized_remote(remote: &str) -> String {
+    let remote = remote.trim();
+    let locator = if let Some((scheme, rest)) = remote.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        let (authority, path) = match rest.find('/') {
+            Some(index) => (&rest[..index], &rest[index..]),
+            None => (rest, ""),
+        };
+        let path = path.split(['?', '#']).next().unwrap_or(path);
+        let authority = authority
+            .rsplit_once('@')
+            .map(|(_, host)| host)
+            .unwrap_or(authority);
+        let (host, port) = split_host_port(authority);
+        let host = host.to_ascii_lowercase();
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        let default_port = match scheme.as_str() {
+            "git" => Some(9418),
+            "http" => Some(80),
+            "https" => Some(443),
+            "ssh" => Some(22),
+            _ => None,
+        };
+        let authority = match port {
+            Some(port) if Some(port) != default_port => format!("{host}:{port}"),
+            _ => host,
+        };
+        format!("{authority}{path}")
+    } else if let Some((host, path)) = split_scp_like(remote) {
+        format!("{}/{}", host.to_ascii_lowercase(), path)
+    } else {
+        remote.to_owned()
+    };
+    let locator = locator.trim_end_matches('/');
+    locator.strip_suffix(".git").unwrap_or(locator).to_owned()
+}
+
+fn split_host_port(authority: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = authority.strip_prefix('[')
+        && let Some((host, tail)) = rest.split_once(']')
+    {
+        let port = tail.strip_prefix(':').and_then(|value| value.parse().ok());
+        return (host, port);
+    }
+    if let Some((host, port)) = authority.rsplit_once(':')
+        && let Ok(port) = port.parse::<u16>()
+    {
+        return (host, Some(port));
+    }
+    (authority, None)
+}
+
+fn split_scp_like(remote: &str) -> Option<(&str, &str)> {
+    let remote = remote
+        .rsplit_once('@')
+        .map(|(_, rest)| rest)
+        .unwrap_or(remote);
+    if remote.starts_with('[') {
+        let end = remote.find("]:")?;
+        return Some((&remote[..=end], &remote[end + 2..]));
+    }
+    let (host, path) = remote.split_once(':')?;
+    if host.contains('/') {
+        return None;
+    }
+    Some((host, path))
+}
+
+/// Hashes a normalized repository locator into a 24-character key.
+pub fn repository_key(locator: &str) -> RepositoryKey {
+    let mut hasher = Sha256::new();
+    hasher.update(locator.as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    RepositoryKey::new(digest[..24].to_string())
+}
+
 fn normalize_jj_git_root(root: &Path, path: PathBuf) -> Result<PathBuf, RepositoryIdentityError> {
     let path = canonical_path(root, path);
     reject_ambiguous_metadata_path(&path)?;
@@ -190,10 +511,7 @@ fn select_shared_path(
 }
 
 fn local_repository_key_for_path(path: &Path) -> RepositoryKey {
-    let mut hasher = Sha256::new();
-    hasher.update(format!("path:{}", path.display()).as_bytes());
-    let digest = format!("{:x}", hasher.finalize());
-    RepositoryKey::new(digest[..24].to_string())
+    repository_key(&format!("path:{}", path.display()))
 }
 
 #[cfg(test)]
@@ -356,5 +674,71 @@ mod tests {
         assert!(key.as_str().chars().all(|value| value.is_ascii_hexdigit()));
         assert_eq!(key, local_repository_key_for_path(&root));
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn normalizes_ssh_and_https_remotes_to_the_same_locator() {
+        let expected = "github.com/owner/repo";
+        assert_eq!(normalized_remote("git@github.com:owner/repo.git"), expected);
+        assert_eq!(
+            normalized_remote("ssh://git@github.com:22/owner/repo.git"),
+            expected
+        );
+        assert_eq!(
+            normalized_remote("https://github.com/owner/repo.git"),
+            expected
+        );
+        assert_eq!(
+            normalized_remote("https://user:pass@GitHub.com:443/owner/repo.git"),
+            expected
+        );
+        assert_eq!(
+            normalized_remote("git://github.com:9418/owner/repo.git"),
+            expected
+        );
+        assert_eq!(
+            normalized_remote("https://github.com/owner/repo/"),
+            expected
+        );
+        assert_eq!(
+            normalized_remote("https://github.com/owner/repo.git?ref=main"),
+            expected
+        );
+    }
+
+    #[test]
+    fn keeps_non_default_ports_in_normalized_remotes() {
+        assert_eq!(
+            normalized_remote("https://github.com:8443/owner/repo.git"),
+            "github.com:8443/owner/repo"
+        );
+        assert_eq!(
+            normalized_remote("ssh://git@github.com:2222/owner/repo.git"),
+            "github.com:2222/owner/repo"
+        );
+    }
+
+    #[test]
+    fn normalizes_ipv6_remotes() {
+        assert_eq!(
+            normalized_remote("ssh://git@[2001:db8::1]:22/owner/repo.git"),
+            "[2001:db8::1]/owner/repo"
+        );
+        assert_eq!(
+            normalized_remote("[2001:db8::1]:owner/repo.git"),
+            "[2001:db8::1]/owner/repo"
+        );
+        assert_eq!(
+            normalized_remote("git@[2001:db8::1]:owner/repo.git"),
+            "[2001:db8::1]/owner/repo"
+        );
+    }
+
+    #[test]
+    fn repository_key_matches_the_locator_hash() {
+        assert_eq!(
+            repository_key("github.com/owner/repo").as_str(),
+            "620c3a937ce854b7477cb210"
+        );
     }
 }
