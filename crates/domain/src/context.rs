@@ -87,11 +87,9 @@ impl ContextSection {
 /// One full revision of a context topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextTopic {
-    /// Shared identity, title, status, and timestamps.
+    /// Shared identity, revision, title, status, and timestamps.
     #[serde(flatten)]
     pub meta: RecordMeta<TopicId>,
-    /// Per-record snapshot revision.
-    pub revision: Revision,
     /// Short description of the topic.
     pub description: String,
     /// Canonical ordered section tree. The structure is stored directly and is
@@ -115,7 +113,6 @@ impl ContextTopic {
     ) -> Self {
         Self {
             meta: RecordMeta::new(id, title, Status::Active, created_at),
-            revision: Revision::FIRST,
             description: description.into(),
             sections: Vec::new(),
             tags: Vec::new(),
@@ -237,7 +234,7 @@ impl_record_access!(ContextTopic, TopicId);
 
 impl RecordRevision for ContextTopic {
     fn revision(&self) -> Revision {
-        self.revision
+        self.meta.revision
     }
 }
 
@@ -280,13 +277,13 @@ mod tests {
         let topic = ContextTopic {
             meta: RecordMeta {
                 id: TopicId::new("t1"),
+                revision: Revision::FIRST,
                 title: "title".to_owned(),
                 status: Status::terminal(at, TerminalReason::Removed),
                 created_at: at,
                 updated_at: at,
                 started_at: None,
             },
-            revision: Revision::FIRST,
             description: String::new(),
             sections: Vec::new(),
             tags: Vec::new(),
@@ -329,7 +326,7 @@ mod tests {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let topic = ContextTopic::new(TopicId::new("t1"), "Title", "Summary", at);
         assert_eq!(topic.meta.status, Status::Active);
-        assert_eq!(topic.revision, Revision::FIRST);
+        assert_eq!(topic.meta.revision, Revision::FIRST);
         assert_eq!(topic.meta.created_at, at);
         assert_eq!(topic.meta.updated_at, at);
         assert_eq!(topic.description(), "Summary");

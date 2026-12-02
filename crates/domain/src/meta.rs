@@ -5,15 +5,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Revision, Status, TerminalReason, TerminalState};
 
-/// Common metadata shared by todos, context topics, plans, and plan steps.
+/// Common metadata shared by todos, context topics, plans, plan steps, and links.
 ///
 /// `id` is the record-specific identifier. Owning records flatten this struct
-/// into their serialized form, so `id`, `title`, `status`, and the timestamps
-/// sit beside the record-specific fields.
+/// into their serialized form, so `id`, `revision`, `title`, `status`, and the
+/// timestamps sit beside the record-specific fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordMeta<Id> {
     /// Record identifier, stored in the domain-specific key column.
     pub id: Id,
+    /// Snapshot revision. Every record starts at revision 1.
+    pub revision: Revision,
     /// Human-readable record title.
     pub title: String,
     /// Current lifecycle status. Terminal status carries the terminal state.
@@ -36,6 +38,7 @@ impl<Id> RecordMeta<Id> {
     ) -> Self {
         Self {
             id,
+            revision: Revision::FIRST,
             title: title.into(),
             status,
             created_at,
@@ -47,6 +50,13 @@ impl<Id> RecordMeta<Id> {
     /// Sets the title.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.title = title.into();
+    }
+
+    /// Sets the snapshot revision without checking monotonicity.
+    ///
+    /// The store supplies the next revision when it appends a snapshot.
+    pub fn set_revision(&mut self, revision: Revision) {
+        self.revision = revision;
     }
 
     /// Sets the status without validating the transition.
@@ -154,6 +164,12 @@ pub trait RecordTimestamps {
 pub trait RecordRevision {
     /// Returns the record's snapshot revision.
     fn revision(&self) -> Revision;
+}
+
+impl<Id> RecordRevision for RecordMeta<Id> {
+    fn revision(&self) -> Revision {
+        self.revision
+    }
 }
 
 /// Tag accessor for records that carry tags.
@@ -265,6 +281,7 @@ mod tests {
         let created = at(0);
         let meta = RecordMeta::new("id", "title", Status::Open, created);
         assert_eq!(*meta.id(), "id");
+        assert_eq!(meta.revision(), Revision::FIRST);
         assert_eq!(meta.title().as_ref(), "title");
         assert_eq!(meta.status(), &Status::Open);
         assert!(meta.is_live());
@@ -280,11 +297,13 @@ mod tests {
         let later = at(5);
         let mut meta = RecordMeta::new("id", "title", Status::Open, created);
         meta.set_title("new title");
+        meta.set_revision(Revision::new(2).expect("valid revision"));
         meta.set_status(Status::Active);
         meta.touch(later);
         meta.set_started_at(Some(later));
 
         assert_eq!(meta.title().as_ref(), "new title");
+        assert_eq!(meta.revision(), Revision::new(2).expect("valid revision"));
         assert_eq!(meta.status(), &Status::Active);
         assert_eq!(meta.updated_at(), later);
         assert_eq!(meta.started_at(), Some(later));

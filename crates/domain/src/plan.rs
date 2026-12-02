@@ -37,9 +37,10 @@ impl PlanMode {
 /// One step inside a plan snapshot.
 ///
 /// Steps share the plan's revision history and are not independently versioned.
+/// Their metadata revision tracks the owning plan snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanStep {
-    /// Shared identity, title, status, and timestamps.
+    /// Shared identity, revision, title, status, and timestamps.
     #[serde(flatten)]
     pub meta: RecordMeta<StepId>,
     /// Detailed instructions for the step.
@@ -99,11 +100,9 @@ impl_record_access!(PlanStep, StepId);
 /// One full revision of a plan record, including its complete ordered step list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
-    /// Shared identity, title, status, and timestamps.
+    /// Shared identity, revision, title, status, and timestamps.
     #[serde(flatten)]
     pub meta: RecordMeta<PlanId>,
-    /// Per-record snapshot revision.
-    pub revision: Revision,
     /// Outcome the plan is meant to achieve.
     pub description: String,
     /// Whether steps are curated explicitly or adjusted dynamically.
@@ -134,7 +133,6 @@ impl Plan {
     ) -> Self {
         Self {
             meta: RecordMeta::new(id, title, Status::Draft, created_at),
-            revision: Revision::FIRST,
             description: description.into(),
             mode: PlanMode::Explicit,
             owner: None,
@@ -229,11 +227,19 @@ impl Plan {
     /// Replaces the step list.
     pub fn set_steps(&mut self, steps: Vec<PlanStep>) {
         self.steps = steps;
+        self.sync_step_revisions();
     }
 
     /// Appends a step.
-    pub fn add_step(&mut self, step: PlanStep) {
+    pub fn add_step(&mut self, mut step: PlanStep) {
+        step.meta.revision = self.meta.revision;
         self.steps.push(step);
+    }
+
+    /// Sets the snapshot revision and applies it to every step.
+    pub fn set_revision(&mut self, revision: Revision) {
+        self.meta.revision = revision;
+        self.sync_step_revisions();
     }
 
     /// Removes and returns the step with `id`, if present.
@@ -256,6 +262,13 @@ impl Plan {
     pub fn set_tags(&mut self, tags: Vec<String>) {
         self.tags = tags;
     }
+
+    fn sync_step_revisions(&mut self) {
+        let revision = self.meta.revision;
+        for step in &mut self.steps {
+            step.meta.revision = revision;
+        }
+    }
 }
 
 impl Plan {
@@ -274,7 +287,7 @@ impl_record_access!(Plan, PlanId);
 
 impl RecordRevision for Plan {
     fn revision(&self) -> Revision {
-        self.revision
+        self.meta.revision
     }
 }
 
@@ -296,6 +309,7 @@ mod tests {
         let step = PlanStep {
             meta: RecordMeta {
                 id: StepId::new("s1"),
+                revision: Revision::FIRST,
                 title: "Short title".to_owned(),
                 status: Status::Open,
                 created_at: at,
@@ -330,7 +344,7 @@ mod tests {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let plan = Plan::new(PlanId::new("p1"), "Plan", "Ship it", at);
         assert_eq!(plan.meta.status, Status::Draft);
-        assert_eq!(plan.revision, Revision::FIRST);
+        assert_eq!(plan.meta.revision, Revision::FIRST);
         assert_eq!(plan.meta.created_at, at);
         assert_eq!(plan.meta.updated_at, at);
         assert_eq!(plan.description(), "Ship it");
@@ -357,6 +371,10 @@ mod tests {
         let step = PlanStep::new(StepId::new("s1"), "Step", "Do it", at);
         plan.add_step(step);
         assert_eq!(plan.steps().len(), 1);
+        assert_eq!(plan.steps()[0].meta.revision, plan.meta.revision);
+        let next = Revision::new(2).expect("valid revision");
+        plan.set_revision(next);
+        assert_eq!(plan.steps()[0].meta.revision, next);
         assert!(plan.step(&StepId::new("s1")).is_some());
         plan.step_mut(&StepId::new("s1"))
             .unwrap()

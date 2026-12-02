@@ -185,11 +185,9 @@ impl fmt::Display for LinkId {
 /// stored title stays consistent with those fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
-    /// Shared identity, title, status, and timestamps.
+    /// Shared identity, revision, title, status, and timestamps.
     #[serde(flatten)]
     pub meta: RecordMeta<LinkId>,
-    /// Per-record snapshot revision.
-    pub revision: Revision,
     /// Source endpoint of the relationship.
     source: RecordRef,
     /// Target endpoint of the relationship.
@@ -224,7 +222,6 @@ impl Link {
         meta.started_at = Some(created_at);
         Self {
             meta,
-            revision: Revision::FIRST,
             source,
             target,
             link_type,
@@ -289,7 +286,7 @@ impl_record_access!(Link, LinkId);
 
 impl RecordRevision for Link {
     fn revision(&self) -> Revision {
-        self.revision
+        self.meta.revision
     }
 }
 

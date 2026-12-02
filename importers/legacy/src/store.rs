@@ -160,7 +160,7 @@ impl RecordStore for ImportedArchive {
                     domain: LinkDomain::Todo,
                     record_id: record.record.meta.id.as_str().to_owned(),
                     title: record.record.meta.title.clone(),
-                    revision: record.record.revision,
+                    revision: record.record.meta.revision,
                     snippet,
                 });
                 if hits.len() >= limit {
@@ -187,7 +187,7 @@ impl RecordStore for ImportedArchive {
                     domain: LinkDomain::Plan,
                     record_id: record.record.meta.id.as_str().to_owned(),
                     title: record.record.meta.title.clone(),
-                    revision: record.record.revision,
+                    revision: record.record.meta.revision,
                     snippet,
                 });
                 if hits.len() >= limit {
@@ -211,7 +211,7 @@ impl RecordStore for ImportedArchive {
                     domain: LinkDomain::Context,
                     record_id: record.record.meta.id.as_str().to_owned(),
                     title: record.record.meta.title.clone(),
-                    revision: record.record.revision,
+                    revision: record.record.meta.revision,
                     snippet,
                 });
                 if hits.len() >= limit {

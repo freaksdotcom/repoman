@@ -318,7 +318,7 @@ impl LinkHistory {
                     state.link_type,
                     state.first_seen,
                 );
-                link.revision = revision;
+                link.meta.set_revision(revision);
                 link.meta.updated_at = occurred_at;
                 (original, link)
             };
@@ -344,7 +344,7 @@ impl LinkHistory {
                     state.link_type,
                     state.first_seen,
                 );
-                link.revision = revision;
+                link.meta.set_revision(revision);
                 link.meta.status = Status::terminal(occurred_at, TerminalReason::Removed);
                 link.meta.updated_at = occurred_at;
                 (original, link)
@@ -381,7 +381,13 @@ impl LinkHistory {
                         .as_str()
                         .cmp(right.record.link_id().as_str())
                 })
-                .then_with(|| left.record.revision.get().cmp(&right.record.revision.get()))
+                .then_with(|| {
+                    left.record
+                        .meta
+                        .revision
+                        .get()
+                        .cmp(&right.record.meta.revision.get())
+                })
         });
         snapshots
     }
@@ -819,7 +825,7 @@ mod tests {
         assert_eq!(todo.meta.title, "Title");
         assert_eq!(todo.description(), "Details");
         assert_eq!(todo.meta.status, Status::Open);
-        assert_eq!(todo.revision.get(), 1);
+        assert_eq!(todo.meta.revision.get(), 1);
         assert_eq!(todo.tags(), ["a"]);
         assert_eq!(archive.changes.len(), 1);
         let change = &archive.changes[0];
@@ -915,7 +921,7 @@ mod tests {
         assert!(archive.links[0].current);
         let link = &archive.links[0].record;
         assert_eq!(link.meta.status, Status::Active);
-        assert_eq!(link.revision, Revision::FIRST);
+        assert_eq!(link.meta.revision, Revision::FIRST);
         assert_eq!(link.source().domain, LinkDomain::Plan);
         assert_eq!(link.target().domain, LinkDomain::Context);
         assert_eq!(archive.link_record_count(), 1);
@@ -1001,7 +1007,7 @@ mod tests {
         let live = &archive.links[0];
         assert!(!live.current);
         assert_eq!(live.record.meta.status, Status::Active);
-        assert_eq!(live.record.revision, Revision::FIRST);
+        assert_eq!(live.record.meta.revision, Revision::FIRST);
         assert_eq!(live.record.created_at(), at_0);
         assert_eq!(live.record.updated_at(), at_0);
         assert_eq!(live.record.terminal_at(), None);
@@ -1012,7 +1018,7 @@ mod tests {
             removed.record.meta.status,
             Status::terminal(at_1, TerminalReason::Removed)
         );
-        assert_eq!(removed.record.revision.get(), 2);
+        assert_eq!(removed.record.meta.revision.get(), 2);
         assert_eq!(removed.record.created_at(), at_0);
         assert_eq!(removed.record.updated_at(), at_1);
         assert_eq!(removed.record.terminal_at(), Some(at_1));

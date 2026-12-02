@@ -213,28 +213,28 @@ impl SqliteStore {
                     &transaction,
                     repository_id,
                     record,
-                    record.revision,
+                    record.meta.revision,
                     ConflictPolicy::Ignore,
                 )?,
                 ImportSnapshot::Plan { record, .. } => insert_plan_snapshot(
                     &transaction,
                     repository_id,
                     record,
-                    record.revision,
+                    record.meta.revision,
                     ConflictPolicy::Ignore,
                 )?,
                 ImportSnapshot::Context { record, .. } => insert_context_snapshot(
                     &transaction,
                     repository_id,
                     record,
-                    record.revision,
+                    record.meta.revision,
                     ConflictPolicy::Ignore,
                 )?,
                 ImportSnapshot::Link { record, .. } => insert_link_snapshot(
                     &transaction,
                     repository_id,
                     record,
-                    record.revision,
+                    record.meta.revision,
                     ConflictPolicy::Ignore,
                 )?,
             };
@@ -453,7 +453,7 @@ impl RecordStore for SqliteStore {
                     domain: LinkDomain::Todo,
                     record_id: todo.meta.id.as_str().to_owned(),
                     title: todo.meta.title.clone(),
-                    revision: todo.revision,
+                    revision: todo.meta.revision,
                     snippet,
                 });
                 if hits.len() >= limit {
@@ -474,7 +474,7 @@ impl RecordStore for SqliteStore {
                     domain: LinkDomain::Plan,
                     record_id: plan.meta.id.as_str().to_owned(),
                     title: plan.meta.title.clone(),
-                    revision: plan.revision,
+                    revision: plan.meta.revision,
                     snippet,
                 });
                 if hits.len() >= limit {
@@ -492,7 +492,7 @@ impl RecordStore for SqliteStore {
                     domain: LinkDomain::Context,
                     record_id: context.meta.id.as_str().to_owned(),
                     title: context.meta.title.clone(),
-                    revision: context.revision,
+                    revision: context.meta.revision,
                     snippet,
                 });
                 if hits.len() >= limit {
@@ -527,7 +527,7 @@ impl RecordStore for SqliteStore {
             .optional()?;
         let (next_revision, previous) =
             next_snapshot_revision(current, expected_revision, &todo.meta.status)?;
-        todo.revision = next_revision;
+        todo.meta.set_revision(next_revision);
 
         insert_todo_snapshot(
             &transaction,
@@ -576,7 +576,7 @@ impl RecordStore for SqliteStore {
             .optional()?;
         let (next_revision, previous) =
             next_snapshot_revision(current, expected_revision, &plan.meta.status)?;
-        plan.revision = next_revision;
+        plan.set_revision(next_revision);
 
         insert_plan_snapshot(
             &transaction,
@@ -625,7 +625,7 @@ impl RecordStore for SqliteStore {
             .optional()?;
         let (next_revision, previous) =
             next_snapshot_revision(current, expected_revision, &context.meta.status)?;
-        context.revision = next_revision;
+        context.meta.set_revision(next_revision);
 
         insert_context_snapshot(
             &transaction,
@@ -674,7 +674,7 @@ impl RecordStore for SqliteStore {
             .optional()?;
         let (next_revision, previous) =
             next_snapshot_revision(current, expected_revision, &link.meta.status)?;
-        link.revision = next_revision;
+        link.meta.set_revision(next_revision);
 
         insert_link_snapshot(
             &transaction,
@@ -882,6 +882,7 @@ fn link_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LinkRow> {
 fn todo_from_row(row: TodoRow) -> Result<Todo, SqliteStoreError> {
     let meta = RecordMeta {
         id: TodoId::new(row.todo_id),
+        revision: revision_from_i64(row.revision)?,
         title: row.title,
         status: status_from_row(
             &row.status,
@@ -898,7 +899,6 @@ fn todo_from_row(row: TodoRow) -> Result<Todo, SqliteStoreError> {
     };
     Ok(Todo {
         meta,
-        revision: revision_from_i64(row.revision)?,
         description: row.description,
         owner: row.owner,
         sort_order: row.sort_order,
@@ -910,6 +910,7 @@ fn todo_from_row(row: TodoRow) -> Result<Todo, SqliteStoreError> {
 fn plan_from_row(row: PlanRow) -> Result<Plan, SqliteStoreError> {
     let meta = RecordMeta {
         id: PlanId::new(row.plan_id),
+        revision: revision_from_i64(row.revision)?,
         title: row.title,
         status: status_from_row(
             &row.status,
@@ -926,9 +927,8 @@ fn plan_from_row(row: PlanRow) -> Result<Plan, SqliteStoreError> {
     };
     let mode = PlanMode::from_text(&row.mode)
         .ok_or_else(|| SqliteStoreError::Invalid(format!("invalid plan mode {:?}", row.mode)))?;
-    Ok(Plan {
+    let mut plan = Plan {
         meta,
-        revision: revision_from_i64(row.revision)?,
         description: row.description,
         mode,
         owner: row.owner,
@@ -936,12 +936,15 @@ fn plan_from_row(row: PlanRow) -> Result<Plan, SqliteStoreError> {
         tags: serde_json::from_str(&row.tags_json)?,
         cancellation_reason: row.cancellation_reason,
         verification: row.verification,
-    })
+    };
+    plan.set_revision(plan.meta.revision);
+    Ok(plan)
 }
 
 fn context_from_row(row: ContextRow) -> Result<ContextTopic, SqliteStoreError> {
     let meta = RecordMeta {
         id: TopicId::new(row.topic_id),
+        revision: revision_from_i64(row.revision)?,
         title: row.title,
         status: status_from_row(
             &row.status,
@@ -958,7 +961,6 @@ fn context_from_row(row: ContextRow) -> Result<ContextTopic, SqliteStoreError> {
     };
     Ok(ContextTopic {
         meta,
-        revision: revision_from_i64(row.revision)?,
         description: row.description,
         sections: serde_json::from_str::<Vec<ContextSection>>(&row.sections_json)?,
         tags: serde_json::from_str(&row.tags_json)?,
@@ -982,7 +984,7 @@ fn link_from_row(row: LinkRow) -> Result<Link, SqliteStoreError> {
         link_type,
         parse_time(&row.created_at)?,
     );
-    link.revision = revision_from_i64(row.revision)?;
+    link.meta.set_revision(revision_from_i64(row.revision)?);
     link.meta.status = status_from_row(
         &row.status,
         row.terminal_at.as_deref(),
@@ -1688,7 +1690,7 @@ mod tests {
         let mut todo = Todo::new(TodoId::new("t1"), "Title", at(0));
         todo.set_description("Details");
         let saved = store.save_todo(&repository, todo, None).unwrap();
-        assert_eq!(saved.revision, Revision::FIRST);
+        assert_eq!(saved.meta.revision, Revision::FIRST);
 
         let mut read = store
             .todo(&repository, &TodoId::new("t1"))
@@ -1703,7 +1705,7 @@ mod tests {
         let saved = store
             .save_todo(&repository, read, Some(Revision::FIRST))
             .unwrap();
-        assert_eq!(saved.revision.get(), 2);
+        assert_eq!(saved.meta.revision.get(), 2);
         let read = store
             .todo(&repository, &TodoId::new("t1"))
             .unwrap()
@@ -1983,7 +1985,7 @@ mod tests {
             .save_todo(&repository, todo, Some(Revision::FIRST))
             .unwrap();
 
-        assert_eq!(saved.revision.get(), 2);
+        assert_eq!(saved.meta.revision.get(), 2);
         assert_eq!(saved.meta.title, "Edited");
         assert_eq!(saved.meta.status, Status::Open);
     }
@@ -2072,7 +2074,7 @@ mod tests {
         let removed = store
             .save_link(&repository, link, Some(Revision::FIRST))
             .unwrap();
-        assert_eq!(removed.revision.get(), 2);
+        assert_eq!(removed.meta.revision.get(), 2);
         assert!(store.links_from(&repository, &source).unwrap().is_empty());
         assert!(store.links_to(&repository, &target).unwrap().is_empty());
 
@@ -2086,7 +2088,7 @@ mod tests {
                 Some(Revision::new(2).expect("valid revision")),
             )
             .unwrap();
-        assert_eq!(restored.revision.get(), 3);
+        assert_eq!(restored.meta.revision.get(), 3);
         assert_eq!(store.links_from(&repository, &source).unwrap().len(), 1);
     }
 
@@ -2209,9 +2211,9 @@ mod tests {
         let mut store = store();
         let repository = RepositoryKey::new("repo1");
         let mut open = Todo::new(TodoId::new("t1"), "Title", at(0));
-        open.revision = Revision::FIRST;
+        open.meta.revision = Revision::FIRST;
         let mut completed = open.clone();
-        completed.revision = Revision::new(2).expect("valid revision");
+        completed.meta.revision = Revision::new(2).expect("valid revision");
         completed.set_status(Status::terminal(at(1), TerminalReason::Completed));
         completed.set_verification(Some("ok".to_owned()));
         completed.meta.touch(at(1));
@@ -2258,7 +2260,7 @@ mod tests {
             .todo(&repository, &TodoId::new("t1"))
             .unwrap()
             .expect("todo exists");
-        assert_eq!(current.revision.get(), 2);
+        assert_eq!(current.meta.revision.get(), 2);
         assert!(current.meta.status.is_completed());
 
         let rows: Vec<(String, String)> = store

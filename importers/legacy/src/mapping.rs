@@ -131,7 +131,7 @@ pub fn map_todo(
     let review_after = parse_opt_time(body.review_after.as_deref(), &event.id)?;
 
     let mut todo = Todo::new(TodoId::new(body.id), body.title, created_at);
-    todo.revision = revision;
+    todo.meta.set_revision(revision);
     todo.set_status(todo_status(
         &body.status,
         completed_at,
@@ -166,7 +166,7 @@ pub fn map_context(
     let sections = markdown::parse_sections(&body.content, &title);
 
     let mut topic = ContextTopic::new(TopicId::new(body.id), title, description, created_at);
-    topic.revision = revision;
+    topic.meta.set_revision(revision);
     topic.set_status(context_status(
         &body.status,
         updated_at,
@@ -194,7 +194,7 @@ pub fn map_plan(
     let removed_at = parse_opt_time(body.removed_at.as_deref(), &event.id)?;
 
     let mut plan = Plan::new(PlanId::new(body.id), body.title, body.objective, created_at);
-    plan.revision = revision;
+    plan.set_revision(revision);
     plan.set_status(plan_status(
         &body.status,
         completed_at,

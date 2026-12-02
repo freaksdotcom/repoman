@@ -536,6 +536,7 @@ through the normal domain commands before acting on it.
 Todos, context topics, plans, plan steps, and links share one metadata value:
 
 - `id`, mapped to the domain-specific key column in storage
+- `revision`, the snapshot revision; plan steps carry their plan's revision
 - `title`
 - `status`, which is either a live status or `Terminal { at, reason }`
 - `created_at`, `updated_at`, and `started_at`
@@ -546,8 +547,9 @@ three timestamp fields plus `terminal_at()`. `title()` returns `Cow<'_, str>`.
 `RecordLifecycle` is implemented for every `RecordInfo` type and exposes
 `is_live`, `is_terminal`, `is_removed`, `is_completed`, and `is_cancelled`.
 
-`RecordRevision` exposes the snapshot revision for versioned records. Plan steps
-share their plan's revision and do not implement it.
+`RecordRevision` exposes the snapshot revision for versioned records.
+`RecordMeta` implements it, and plan steps carry their plan's revision in
+metadata but do not implement the trait.
 
 `RecordTags` exposes tags for todos, context topics, and plans. Plan steps and
 links do not carry tags and do not implement it.

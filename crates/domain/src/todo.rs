@@ -7,11 +7,9 @@ use crate::{RecordMeta, RecordRevision, RecordTags, Revision, Status, TodoId};
 /// One full revision of a todo record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Todo {
-    /// Shared identity, title, status, and timestamps.
+    /// Shared identity, revision, title, status, and timestamps.
     #[serde(flatten)]
     pub meta: RecordMeta<TodoId>,
-    /// Per-record snapshot revision.
-    pub revision: Revision,
     /// Free-form details for the todo.
     pub description: String,
     /// Stored owner text. Legacy imports preserve values such as `root`.
@@ -33,7 +31,6 @@ impl Todo {
     pub fn new(id: TodoId, title: impl Into<String>, created_at: DateTime<Utc>) -> Self {
         Self {
             meta: RecordMeta::new(id, title, Status::Open, created_at),
-            revision: Revision::FIRST,
             description: String::new(),
             owner: None,
             sort_order: 0,
@@ -117,7 +114,7 @@ impl_record_access!(Todo, TodoId);
 
 impl RecordRevision for Todo {
     fn revision(&self) -> Revision {
-        self.revision
+        self.meta.revision
     }
 }
 
@@ -141,13 +138,13 @@ mod tests {
         Todo {
             meta: RecordMeta {
                 id: TodoId::new("t1"),
+                revision: Revision::FIRST,
                 title: "title".to_owned(),
                 status: Status::Open,
                 created_at: at,
                 updated_at: at,
                 started_at: None,
             },
-            revision: Revision::FIRST,
             description: String::new(),
             owner: None,
             sort_order: 0,
@@ -214,7 +211,7 @@ mod tests {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let todo = Todo::new(TodoId::new("t1"), "title", at);
         assert_eq!(todo.meta.status, Status::Open);
-        assert_eq!(todo.revision, Revision::FIRST);
+        assert_eq!(todo.meta.revision, Revision::FIRST);
         assert_eq!(todo.meta.created_at, at);
         assert_eq!(todo.meta.updated_at, at);
         assert_eq!(todo.description(), "");
