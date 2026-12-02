@@ -1,0 +1,144 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::impl_record_access;
+use crate::{FreeformRecordId, RecordMeta, RecordRevision, RecordTags, Revision, Status};
+
+/// One full revision of a free-form record.
+///
+/// Use this when the typed records do not fit the state being stored. `body` is
+/// arbitrary JSON and is not interpreted or validated by the domain layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreeformRecord {
+    /// Shared identity, revision, title, status, and timestamps.
+    #[serde(flatten)]
+    pub meta: RecordMeta<FreeformRecordId>,
+    /// Arbitrary JSON body.
+    pub body: Value,
+    /// Labels used for filtering and grouping.
+    pub tags: Vec<String>,
+}
+
+impl FreeformRecord {
+    /// Creates an open free-form record at revision 1 with no tags.
+    pub fn new(
+        id: FreeformRecordId,
+        title: impl Into<String>,
+        body: Value,
+        created_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            meta: RecordMeta::new(id, title, Status::Open, created_at),
+            body,
+            tags: Vec::new(),
+        }
+    }
+
+    /// Returns the JSON body.
+    pub fn body(&self) -> &Value {
+        &self.body
+    }
+
+    /// Replaces the JSON body.
+    pub fn set_body(&mut self, body: Value) {
+        self.body = body;
+    }
+
+    /// Sets the title.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.meta.title = title.into();
+    }
+
+    /// Sets the status without validating the transition.
+    pub fn set_status(&mut self, status: Status) {
+        self.meta.status = status;
+    }
+
+    /// Replaces the tags.
+    pub fn set_tags(&mut self, tags: Vec<String>) {
+        self.tags = tags;
+    }
+}
+
+impl_record_access!(FreeformRecord, FreeformRecordId);
+
+impl RecordRevision for FreeformRecord {
+    fn revision(&self) -> Revision {
+        self.meta.revision
+    }
+}
+
+impl RecordTags for FreeformRecord {
+    fn tags(&self) -> &[String] {
+        &self.tags
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RecordInfo, RecordLifecycle, RecordRevision, RecordTags, RecordTimestamps};
+    use chrono::{DateTime, Utc};
+
+    fn at(seconds: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(seconds, 0).expect("valid timestamp")
+    }
+
+    fn record() -> FreeformRecord {
+        FreeformRecord::new(
+            FreeformRecordId::new("f1"),
+            "Free form",
+            serde_json::json!({"answer": 42}),
+            at(0),
+        )
+    }
+
+    #[test]
+    fn new_creates_an_open_first_revision() {
+        let record = record();
+        assert_eq!(record.meta.status, Status::Open);
+        assert_eq!(record.meta.revision, Revision::FIRST);
+        assert_eq!(record.body(), &serde_json::json!({"answer": 42}));
+        assert!(record.tags().is_empty());
+    }
+
+    #[test]
+    fn trait_accessors_expose_shared_fields() {
+        let record = record();
+        assert_eq!(record.id(), &FreeformRecordId::new("f1"));
+        assert_eq!(record.title().as_ref(), "Free form");
+        assert_eq!(record.status(), &Status::Open);
+        assert_eq!(record.created_at(), at(0));
+        assert_eq!(record.updated_at(), at(0));
+        assert_eq!(record.started_at(), None);
+        assert_eq!(record.terminal_at(), None);
+        assert_eq!(record.revision(), Revision::FIRST);
+        assert!(record.is_live());
+    }
+
+    #[test]
+    fn setters_update_body_status_title_and_tags() {
+        let mut record = record();
+        record.set_body(serde_json::json!({"answer": 43}));
+        record.set_title("Renamed");
+        record.set_status(Status::Active);
+        record.set_tags(vec!["ops".to_owned()]);
+
+        assert_eq!(record.body(), &serde_json::json!({"answer": 43}));
+        assert_eq!(record.meta.title, "Renamed");
+        assert_eq!(record.meta.status, Status::Active);
+        assert_eq!(record.tags(), ["ops"]);
+    }
+
+    #[test]
+    fn metadata_serializes_at_the_top_level() {
+        let value = serde_json::to_value(record()).unwrap();
+        assert_eq!(value["id"], "f1");
+        assert_eq!(value["revision"], 1);
+        assert_eq!(value["title"], "Free form");
+        assert_eq!(value["status"], "open");
+        assert_eq!(value["body"]["answer"], 42);
+        assert!(value.get("meta").is_none());
+    }
+}

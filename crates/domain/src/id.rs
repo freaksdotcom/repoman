@@ -58,6 +58,11 @@ string_id! {
 }
 
 string_id! {
+    /// Stable identifier for a free-form record.
+    FreeformRecordId
+}
+
+string_id! {
     /// Durable text identity for a repository.
     ///
     /// A repository key is a 24-character hex digest of either the canonical

@@ -48,7 +48,8 @@ this decision is revisited.
 - Multi-host state sharing or replication.
 - Replay of a global event stream.
 - Cross-host vector index synchronization.
-- General-purpose application data storage.
+- General-purpose application data storage. The free-form record is a bounded
+  escape hatch for repository state, not a general application store.
 - Secrets, credentials, logs, or transient progress notes.
 - Replacing source files, documentation, issues, or pull requests.
 - Modifying repositories or external systems.
@@ -533,7 +534,8 @@ through the normal domain commands before acting on it.
 
 ## Common Metadata
 
-Todos, context topics, plans, plan steps, and links share one metadata value:
+Todos, context topics, plans, plan steps, links, and free-form records share one
+metadata value:
 
 - `id`, mapped to the domain-specific key column in storage
 - `revision`, the snapshot revision; plan steps carry their plan's revision
@@ -551,8 +553,8 @@ three timestamp fields plus `terminal_at()`. `title()` returns `Cow<'_, str>`.
 `RecordMeta` implements it, and plan steps carry their plan's revision in
 metadata but do not implement the trait.
 
-`RecordTags` exposes tags for todos, context topics, and plans. Plan steps and
-links do not carry tags and do not implement it.
+`RecordTags` exposes tags for todos, context topics, plans, and free-form
+records. Plan steps and links do not carry tags and do not implement it.
 
 `Status::Blocked` carries `BlockedState`, which combines an optional
 `BlockReason` with an optional review time. `BlockReason` is either free-form
@@ -562,6 +564,11 @@ record reference the work that blocks it without adding a separate link record.
 Link constructors and endpoint setters maintain a stored title derived from the
 link type and endpoints, so links use the shared metadata fields. Repositories are
 identity rows without a lifecycle status and keep their own shape.
+
+`FreeformRecord` stores an arbitrary JSON body for state that the typed records
+cannot express. It carries shared metadata and tags, and implements the same
+info, timestamp, revision, lifecycle, and tag accessors. The domain layer does
+not parse or validate the body. Callers own its schema and versioning.
 
 ## Store Interface
 

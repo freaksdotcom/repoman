@@ -9,6 +9,7 @@
 mod change;
 mod context;
 mod error;
+mod freeform;
 mod id;
 mod link;
 mod meta;
@@ -20,7 +21,11 @@ mod todo;
 pub use change::ChangeAction;
 pub use context::{ContextSection, ContextTopic};
 pub use error::{StateError, StateErrorCode};
-pub use id::{PlanId, RepositoryId, RepositoryKey, Revision, SectionId, StepId, TodoId, TopicId};
+pub use freeform::FreeformRecord;
+pub use id::{
+    FreeformRecordId, PlanId, RepositoryId, RepositoryKey, Revision, SectionId, StepId, TodoId,
+    TopicId,
+};
 pub use link::{Link, LinkDomain, LinkId, LinkIndex, LinkLookup, LinkType, RecordRef};
 pub(crate) use meta::impl_record_access;
 pub use meta::{
