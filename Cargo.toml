@@ -18,6 +18,7 @@ anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 hex = "0.4"
+interim = { version = "0.1", features = ["chrono"] }
 repository-state-domain = { path = "crates/domain" }
 repository-state-store = { path = "crates/store" }
 repository-state-store-sqlite = { path = "crates/store-sqlite" }

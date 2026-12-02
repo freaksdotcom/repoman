@@ -71,7 +71,8 @@ pub struct ReadArgs {
     /// Filter by status. Repeat for multiple statuses.
     #[arg(long, value_name = "STATUS")]
     pub status: Vec<String>,
-    /// Include scheduled records due by this RFC 3339 timestamp. Defaults to now.
+    /// Include scheduled records due by this RFC 3339 or English date/time.
+    /// Defaults to now.
     #[arg(long, value_name = "TIMESTAMP")]
     pub due_by: Option<String>,
     /// Include done and removed tasks.
@@ -161,9 +162,7 @@ fn run_read(
         bail!("--status all cannot be combined with other statuses");
     }
     let due_by = match args.due_by.as_deref() {
-        Some(value) => DateTime::parse_from_rfc3339(value)
-            .with_context(|| format!("parse --due-by {value:?}"))?
-            .with_timezone(&Utc),
+        Some(value) => parse_due_by(value)?,
         None => Utc::now(),
     };
 
@@ -219,6 +218,22 @@ fn read_exact(
         bail!("task not found: {task_id}");
     }
     write_stdout(&serde_json::to_string_pretty(&todo_record(&todo, None))?)
+}
+
+fn parse_due_by(value: &str) -> anyhow::Result<DateTime<Utc>> {
+    parse_due_by_with(value, Utc::now())
+}
+
+fn parse_due_by_with(value: &str, now: DateTime<Utc>) -> anyhow::Result<DateTime<Utc>> {
+    match DateTime::parse_from_rfc3339(value) {
+        Ok(parsed) => Ok(parsed.with_timezone(&Utc)),
+        Err(rfc_error) => interim::parse_date_string(value, now, interim::Dialect::Uk)
+            .with_context(|| {
+                format!(
+                    "parse --due-by {value:?} as RFC 3339 ({rfc_error}) or an English date/time"
+                )
+            }),
+    }
 }
 
 fn resolve_repository_key(repo: Option<PathBuf>) -> anyhow::Result<RepositoryKey> {
@@ -637,5 +652,27 @@ mod tests {
         item.set_owner(Some("alice".to_owned()));
         let output = human_list(&[entry(item)], false);
         assert!(output.contains("in_progress  t1  t1 @alice"));
+    }
+
+    #[test]
+    fn parses_rfc3339_due_by() {
+        let parsed = parse_due_by_with("2026-01-02T03:04:05Z", at(0)).unwrap();
+        assert_eq!(
+            parsed,
+            DateTime::parse_from_rfc3339("2026-01-02T03:04:05Z")
+                .unwrap()
+                .with_timezone(&Utc)
+        );
+    }
+
+    #[test]
+    fn parses_english_due_by() {
+        let parsed = parse_due_by_with("tomorrow", at(0)).unwrap();
+        assert_eq!(parsed, at(86_400));
+    }
+
+    #[test]
+    fn rejects_invalid_due_by() {
+        assert!(parse_due_by_with("not a date", at(0)).is_err());
     }
 }
