@@ -190,9 +190,7 @@ CREATE TABLE todo_snapshots (
     revision INTEGER NOT NULL,
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL CHECK (status IN (
-        'draft', 'open', 'active', 'blocked', 'completed', 'cancelled', 'removed'
-    )),
+    status TEXT NOT NULL CHECK (status IN ('draft', 'open', 'active', 'blocked', 'terminal')),
     owner TEXT,
     sort_order INTEGER NOT NULL DEFAULT 0,
     verification TEXT,
@@ -202,20 +200,23 @@ CREATE TABLE todo_snapshots (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
-    completed_at TEXT,
+    terminal_at TEXT,
+    terminal_reason TEXT,
     PRIMARY KEY (repository_id, todo_id, revision),
     CHECK (revision > 0),
-    CHECK (status <> 'completed' OR (completed_at IS NOT NULL AND verification IS NOT NULL)),
-    CHECK (status NOT IN ('completed', 'cancelled', 'removed') OR completed_at IS NOT NULL)
+    CHECK ((status = 'terminal') = (terminal_at IS NOT NULL)),
+    CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
+    CHECK (terminal_reason IS NULL OR terminal_reason IN (
+        'completed', 'cancelled', 'removed', 'skipped'
+    )),
+    CHECK (status <> 'terminal' OR terminal_reason <> 'completed' OR verification IS NOT NULL)
 );
 
 CREATE TABLE context_topic_snapshots (
     repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
     topic_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK (status IN (
-        'draft', 'open', 'active', 'blocked', 'completed', 'cancelled', 'removed'
-    )),
+    status TEXT NOT NULL CHECK (status IN ('draft', 'open', 'active', 'blocked', 'terminal')),
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     sections_json TEXT NOT NULL DEFAULT '[]',
@@ -223,10 +224,15 @@ CREATE TABLE context_topic_snapshots (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
-    completed_at TEXT,
+    terminal_at TEXT,
+    terminal_reason TEXT,
     PRIMARY KEY (repository_id, topic_id, revision),
     CHECK (revision > 0),
-    CHECK (status NOT IN ('completed', 'cancelled', 'removed') OR completed_at IS NOT NULL)
+    CHECK ((status = 'terminal') = (terminal_at IS NOT NULL)),
+    CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
+    CHECK (terminal_reason IS NULL OR terminal_reason IN (
+        'completed', 'cancelled', 'removed', 'skipped'
+    ))
 );
 
 CREATE TABLE plan_snapshots (
@@ -235,9 +241,7 @@ CREATE TABLE plan_snapshots (
     revision INTEGER NOT NULL,
     title TEXT NOT NULL,
     description TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN (
-        'draft', 'open', 'active', 'blocked', 'completed', 'cancelled', 'removed'
-    )),
+    status TEXT NOT NULL CHECK (status IN ('draft', 'open', 'active', 'blocked', 'terminal')),
     mode TEXT NOT NULL DEFAULT 'explicit' CHECK (mode IN ('explicit', 'dynamic')),
     owner TEXT,
     steps_json TEXT NOT NULL DEFAULT '[]',
@@ -248,20 +252,23 @@ CREATE TABLE plan_snapshots (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
-    completed_at TEXT,
+    terminal_at TEXT,
+    terminal_reason TEXT,
     PRIMARY KEY (repository_id, plan_id, revision),
     CHECK (revision > 0),
     CHECK (status <> 'active' OR started_at IS NOT NULL),
-    CHECK (status NOT IN ('completed', 'cancelled', 'removed') OR completed_at IS NOT NULL)
+    CHECK ((status = 'terminal') = (terminal_at IS NOT NULL)),
+    CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
+    CHECK (terminal_reason IS NULL OR terminal_reason IN (
+        'completed', 'cancelled', 'removed', 'skipped'
+    ))
 );
 
 CREATE TABLE link_snapshots (
     repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
     link_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK (status IN (
-        'draft', 'open', 'active', 'blocked', 'completed', 'cancelled', 'removed'
-    )),
+    status TEXT NOT NULL CHECK (status IN ('draft', 'open', 'active', 'blocked', 'terminal')),
     source_domain TEXT NOT NULL CHECK (source_domain IN ('todo', 'context', 'plan')),
     source_id TEXT NOT NULL,
     target_domain TEXT NOT NULL CHECK (target_domain IN ('todo', 'context', 'plan')),
@@ -272,10 +279,15 @@ CREATE TABLE link_snapshots (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
-    completed_at TEXT,
+    terminal_at TEXT,
+    terminal_reason TEXT,
     PRIMARY KEY (repository_id, link_id, revision),
     CHECK (revision > 0),
-    CHECK (status NOT IN ('completed', 'cancelled', 'removed') OR completed_at IS NOT NULL)
+    CHECK ((status = 'terminal') = (terminal_at IS NOT NULL)),
+    CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
+    CHECK (terminal_reason IS NULL OR terminal_reason IN (
+        'completed', 'cancelled', 'removed', 'skipped'
+    ))
 );
 
 CREATE TABLE vector_meta (
@@ -349,7 +361,7 @@ Nested collections are stored as JSON in the owning snapshot:
   `heading`, `description`, and nested `children`.
 - `plan_snapshots.steps_json` is an array of objects with `id`, `title`,
   `description`, `status`, `verification`, `created_at`, `updated_at`,
-  `started_at`, and `completed_at`.
+  and `started_at`. A terminal `status` contains `{ at, reason }`.
 - `plan_snapshots.tags_json` is an array of tag strings.
 
 `sections_json` is the canonical ordered section tree for a context topic.
@@ -378,9 +390,11 @@ snapshots. The snapshots remain the source of truth.
 - No command updates a snapshot row in place.
 - Current views select the highest revision for each record.
 - A deletion appends a snapshot with the full content retained. Every record
-  type sets status `removed` and stores the deletion time in `completed_at`.
-- A restore reads the most recent live snapshot, reapplies the prior status, and
-  clears `completed_at`. It appends the result at the next revision.
+  type enters `Status::Terminal` with reason `removed` and stores the deletion
+  time in the terminal state.
+- A restore reads the most recent live snapshot, reapplies the prior live
+  status, and removes the terminal state. It appends the result at the next
+  revision.
 - Removed IDs are never reused. Restore the existing record instead.
 - Queries exclude tombstones by default. `--include-deleted` includes them.
 - `--expected-revision` on an edit fails with `state-stale-revision` when the
@@ -402,7 +416,7 @@ WHERE s.revision = (
 ```
 
 The same pattern defines `current_context_topics`, `current_plans`, and
-`current_links`. A query that wants live records filters `status <> 'removed'`
+`current_links`. A query that wants live records filters `status <> 'terminal'`
 for every record type.
 
 ## Semantic Search
@@ -514,15 +528,15 @@ Todos, context topics, plans, and plan steps share one metadata value:
 
 - `id`, mapped to the domain-specific key column in storage
 - `title`
-- `status`
-- `created_at`, `updated_at`, `started_at`, and `completed_at`
+- `status`, which is either a live status or `Terminal { at, reason }`
+- `created_at`, `updated_at`, and `started_at`
 
 `RecordInfo` exposes `id`, `title`, and `status`; `RecordTimestamps` exposes the
-four timestamp fields. `title()` returns `Cow<'_, str>`: stored titles borrow,
-and derived titles own their value.
+three timestamp fields plus `terminal_at()`. `title()` returns `Cow<'_, str>`:
+stored titles borrow, and derived titles own their value.
 
 `RecordLifecycle` is implemented for every `RecordInfo` type and exposes
-`is_live`, `is_removed`, `is_deleted`, and `is_completed`.
+`is_live`, `is_terminal`, `is_removed`, `is_completed`, and `is_cancelled`.
 
 `RecordRevision` exposes the snapshot revision for versioned records. Plan steps
 share their plan's revision and do not implement it.
@@ -559,11 +573,11 @@ database path is supplied, the importer persists through `SqliteStore::import`.
 
 ### Todos
 
-- Uses the shared status set: draft, open, active, blocked, completed,
-  cancelled, removed.
-- A completed todo requires `completed_at` and verification evidence.
-- A removed todo sets `completed_at` to the removal time and retains the full
-  content.
+- Uses the shared live statuses and terminal state. Terminal reasons are
+  completed, cancelled, removed, and skipped.
+- A completed todo requires verification evidence and terminal reason
+  `completed`.
+- A removed todo uses terminal reason `removed` and retains the full content.
 - Waiting and deferred work is stored as `blocked`; `review_after` carries the
   scheduled time and hides the record from the default list until it arrives.
 - Entering active sets `started_at` when it is unset.
@@ -571,8 +585,9 @@ database path is supplied, the importer persists through `SqliteStore::import`.
 - The default list excludes removed todos and scheduled records whose review
   time has not arrived.
 - Allowed transitions are validated before the new snapshot is written. A
-  reopened completed todo returns to open and clears `completed_at`. A restored
-  todo returns to its status before removal and clears `completed_at`.
+  reopened completed todo returns to open and removes the terminal state. A
+  restored todo returns to its status before removal and removes the terminal
+  state.
 
 ### Context
 
@@ -584,13 +599,12 @@ database path is supplied, the importer persists through `SqliteStore::import`.
   sections are deleted from the next snapshot; new sections require new IDs.
 - Duplicate headings are allowed when section IDs differ.
 - Updating a topic appends one full topic snapshot, not per-section rows.
-- Context topics use the shared status set. A removed topic sets status
-  `removed` and `completed_at`, and is excluded from default reads.
+- Context topics use the shared live statuses and terminal state. A removed
+  topic uses terminal reason `removed` and is excluded from default reads.
 
 ### Plans
 
-- Uses the shared status set: draft, open, active, blocked, completed,
-  cancelled, removed.
+- Uses the shared live statuses and terminal state.
 - Each plan snapshot carries its complete ordered step list.
 - Steps are validated through the distinct `PlanStep` type and the shared
   `Status` enum before serialization. Unknown fields are rejected.
@@ -599,7 +613,7 @@ database path is supplied, the importer persists through `SqliteStore::import`.
   instructions.
 - Reordering rewrites the plan snapshot in one transaction.
 - An active plan requires `started_at`; completed, cancelled, and removed plans
-  require `completed_at`.
+  require a terminal state.
 - Completing a plan requires every non-removed step to be completed.
 
 ### Links
@@ -615,8 +629,8 @@ database path is supplied, the importer persists through `SqliteStore::import`.
 - `references` permits any direction.
 - `supersedes` requires matching source and target domains.
 - The target must exist and not be removed when the link is created.
-- A live link uses status `active`. Removing a link sets status `removed` and
-  `completed_at`.
+- A live link uses status `active`. Removing a link enters terminal state with
+  reason `removed`.
 - A `LinkIndex` built from a set of links answers `links_from` and `links_to`
   for a `RecordRef`. The importer builds one index per repository.
 
@@ -627,17 +641,16 @@ unlisted transition fails with `state-invalid-transition`.
 
 Todos, plans, context topics, plan steps, and links share one state machine:
 
-- draft to open, active, cancelled, or removed
-- open to active, blocked, cancelled, or removed
-- active to open, blocked, completed, cancelled, or removed
-- blocked to open, active, completed, cancelled, or removed
-- completed to open, active, or removed
-- cancelled to open, active, or removed
-- removed to any live status
+- draft to open, active, or terminal cancelled, removed, or skipped
+- open to active, blocked, or terminal cancelled, removed, or skipped
+- active to open, blocked, or terminal completed, cancelled, removed, or skipped
+- blocked to open, active, or terminal completed, cancelled, removed, or skipped
+- terminal completed or cancelled to open or active
+- terminal removed or skipped to any live status
 
-Restore reads the most recent live snapshot, reapplies its status, and clears
-`completed_at`. A removed record can be restored only to its status before
-removal.
+Restore reads the most recent live snapshot, reapplies its live status, and
+removes the terminal state. A removed record can be restored only to its status
+before removal.
 
 ## Command Surface
 
@@ -756,7 +769,8 @@ fails with `state-store-uninitialized` when the database is absent.
 - Schema version compatibility.
 - Exactly one highest revision per record.
 - Positive, unique revisions per record.
-- Tombstones: every record type has status `removed` and `completed_at`.
+- Tombstones: every record type has status `terminal`, a terminal reason, and a
+  terminal timestamp.
 - Required fields and status invariants.
 - Valid JSON shapes for sections, steps, and tags.
 - Dangling links and invalid link targets.

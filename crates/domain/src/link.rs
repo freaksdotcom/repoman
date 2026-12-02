@@ -191,7 +191,6 @@ pub struct Link {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
 }
 
 impl RecordInfo for Link {
@@ -212,8 +211,8 @@ impl RecordInfo for Link {
         ))
     }
 
-    fn status(&self) -> Status {
-        self.status
+    fn status(&self) -> &Status {
+        &self.status
     }
 }
 
@@ -230,8 +229,8 @@ impl RecordTimestamps for Link {
         self.started_at
     }
 
-    fn completed_at(&self) -> Option<DateTime<Utc>> {
-        self.completed_at
+    fn terminal_at(&self) -> Option<DateTime<Utc>> {
+        self.status.terminal_at()
     }
 }
 
@@ -364,7 +363,6 @@ mod tests {
             created_at: at,
             updated_at: at,
             started_at: None,
-            completed_at: None,
         }
     }
 
@@ -401,15 +399,14 @@ mod tests {
             created_at: at,
             updated_at: at,
             started_at: Some(at),
-            completed_at: None,
         };
         assert_eq!(link.id(), &link_id);
         assert_eq!(link.title().as_ref(), "plan:p1 tracks todo:t1");
-        assert_eq!(link.status(), Status::Active);
+        assert_eq!(link.status(), &Status::Active);
         assert_eq!(link.created_at(), at);
         assert_eq!(link.updated_at(), at);
         assert_eq!(link.started_at(), Some(at));
-        assert_eq!(link.completed_at(), None);
+        assert_eq!(link.terminal_at(), None);
         assert_eq!(link.revision(), Revision::FIRST);
     }
 }

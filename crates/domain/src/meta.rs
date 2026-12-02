@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{Revision, Status};
+use crate::{Revision, Status, TerminalReason, TerminalState};
 
 /// Common metadata shared by todos, context topics, plans, and plan steps.
 ///
@@ -16,7 +16,7 @@ pub struct RecordMeta<Id> {
     pub id: Id,
     /// Human-readable record title.
     pub title: String,
-    /// Current lifecycle status.
+    /// Current lifecycle status. Terminal status carries the terminal state.
     pub status: Status,
     /// Set when the record is created and never changed.
     pub created_at: DateTime<Utc>,
@@ -24,8 +24,6 @@ pub struct RecordMeta<Id> {
     pub updated_at: DateTime<Utc>,
     /// Set when the record first enters `active`.
     pub started_at: Option<DateTime<Utc>>,
-    /// Set when the record reaches a terminal status.
-    pub completed_at: Option<DateTime<Utc>>,
 }
 
 impl<Id> RecordMeta<Id> {
@@ -43,7 +41,6 @@ impl<Id> RecordMeta<Id> {
             created_at,
             updated_at: created_at,
             started_at: None,
-            completed_at: None,
         }
     }
 
@@ -54,8 +51,8 @@ impl<Id> RecordMeta<Id> {
 
     /// Sets the status without validating the transition.
     ///
-    /// The command layer checks [`Status::can_transition_to`] and manages the
-    /// lifecycle timestamps.
+    /// The command layer checks [`Status::can_transition_to`] and supplies a
+    /// complete [`TerminalState`] when entering a terminal status.
     pub fn set_status(&mut self, status: Status) {
         self.status = status;
     }
@@ -70,19 +67,40 @@ impl<Id> RecordMeta<Id> {
         self.started_at = at;
     }
 
-    /// Sets the completion time.
-    pub fn set_completed_at(&mut self, at: Option<DateTime<Utc>>) {
-        self.completed_at = at;
+    /// Returns the terminal state, if the record is terminal.
+    pub fn terminal(&self) -> Option<&TerminalState> {
+        self.status.terminal_state()
+    }
+
+    /// Returns the single terminal timestamp, if present.
+    pub fn terminal_at(&self) -> Option<DateTime<Utc>> {
+        self.status.terminal_at()
+    }
+
+    /// Enters a terminal status at `at`.
+    pub fn mark_terminal(&mut self, reason: TerminalReason, at: DateTime<Utc>) {
+        self.status = Status::terminal(at, reason);
+        self.updated_at = at;
+    }
+
+    /// Marks the record completed at `at`.
+    pub fn mark_completed(&mut self, at: DateTime<Utc>) {
+        self.mark_terminal(TerminalReason::Completed, at);
+    }
+
+    /// Marks the record cancelled at `at`.
+    pub fn mark_cancelled(&mut self, at: DateTime<Utc>) {
+        self.mark_terminal(TerminalReason::Cancelled, at);
     }
 
     /// Marks the record removed at `at`.
-    ///
-    /// Removal is terminal for the record version: it sets the shared status to
-    /// `removed`, records `at` as the completed time, and bumps `updated_at`.
     pub fn mark_removed(&mut self, at: DateTime<Utc>) {
-        self.status = Status::Removed;
-        self.completed_at = Some(at);
-        self.updated_at = at;
+        self.mark_terminal(TerminalReason::Removed, at);
+    }
+
+    /// Marks the record skipped at `at`.
+    pub fn mark_skipped(&mut self, at: DateTime<Utc>) {
+        self.mark_terminal(TerminalReason::Skipped, at);
     }
 }
 
@@ -98,7 +116,7 @@ pub trait RecordInfo {
     fn title(&self) -> Cow<'_, str>;
 
     /// Returns the current status.
-    fn status(&self) -> Status;
+    fn status(&self) -> &Status;
 }
 
 impl<Id> RecordInfo for RecordMeta<Id> {
@@ -112,8 +130,8 @@ impl<Id> RecordInfo for RecordMeta<Id> {
         Cow::Borrowed(&self.title)
     }
 
-    fn status(&self) -> Status {
-        self.status
+    fn status(&self) -> &Status {
+        &self.status
     }
 }
 
@@ -129,7 +147,7 @@ pub trait RecordTimestamps {
     fn started_at(&self) -> Option<DateTime<Utc>>;
 
     /// When the record reached a terminal status, if it has.
-    fn completed_at(&self) -> Option<DateTime<Utc>>;
+    fn terminal_at(&self) -> Option<DateTime<Utc>>;
 }
 
 /// Snapshot revision accessor for versioned record types.
@@ -148,19 +166,29 @@ pub trait RecordTags {
 
 /// Lifecycle predicates shared by item records.
 pub trait RecordLifecycle: RecordInfo {
-    /// Returns true when the record is not a tombstone.
+    /// Returns true when the record is not terminal.
     fn is_live(&self) -> bool {
         self.status().is_live()
     }
 
-    /// Returns true when the record is a tombstone.
-    fn is_removed(&self) -> bool {
-        !self.is_live()
+    /// Returns true when the record is terminal.
+    fn is_terminal(&self) -> bool {
+        self.status().is_terminal()
     }
 
-    /// Returns true when the record has reached `completed`.
+    /// Returns true when the record ended by removal or being skipped.
+    fn is_removed(&self) -> bool {
+        self.status().is_removed()
+    }
+
+    /// Returns true when the record ended with completion.
     fn is_completed(&self) -> bool {
-        self.status() == Status::Completed
+        self.status().is_completed()
+    }
+
+    /// Returns true when the record ended with cancellation.
+    fn is_cancelled(&self) -> bool {
+        self.status().is_cancelled()
     }
 }
 
@@ -179,8 +207,8 @@ impl<Id> RecordTimestamps for RecordMeta<Id> {
         self.started_at
     }
 
-    fn completed_at(&self) -> Option<DateTime<Utc>> {
-        self.completed_at
+    fn terminal_at(&self) -> Option<DateTime<Utc>> {
+        self.status.terminal_at()
     }
 }
 
@@ -197,8 +225,8 @@ macro_rules! impl_record_access {
                 ::std::borrow::Cow::Borrowed(&self.meta.title)
             }
 
-            fn status(&self) -> $crate::Status {
-                self.meta.status
+            fn status(&self) -> &$crate::Status {
+                &self.meta.status
             }
         }
 
@@ -215,8 +243,8 @@ macro_rules! impl_record_access {
                 self.meta.started_at
             }
 
-            fn completed_at(&self) -> Option<::chrono::DateTime<::chrono::Utc>> {
-                self.meta.completed_at
+            fn terminal_at(&self) -> Option<::chrono::DateTime<::chrono::Utc>> {
+                self.meta.terminal_at()
             }
         }
     };
@@ -228,47 +256,54 @@ pub(crate) use impl_record_access;
 mod tests {
     use super::*;
 
+    fn at(seconds: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(seconds, 0).expect("valid timestamp")
+    }
+
     #[test]
     fn metadata_exposes_identity_and_timestamps_through_traits() {
-        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
-        let meta = RecordMeta::new("id", "title", Status::Open, at);
+        let created = at(0);
+        let meta = RecordMeta::new("id", "title", Status::Open, created);
         assert_eq!(*meta.id(), "id");
         assert_eq!(meta.title().as_ref(), "title");
-        assert_eq!(meta.status(), Status::Open);
+        assert_eq!(meta.status(), &Status::Open);
         assert!(meta.is_live());
-        assert_eq!(meta.created_at(), at);
-        assert_eq!(meta.updated_at(), at);
+        assert_eq!(meta.created_at(), created);
+        assert_eq!(meta.updated_at(), created);
         assert_eq!(meta.started_at(), None);
-        assert_eq!(meta.completed_at(), None);
+        assert_eq!(meta.terminal_at(), None);
     }
 
     #[test]
     fn setters_update_metadata() {
-        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
-        let later = DateTime::<Utc>::from_timestamp(5, 0).expect("valid timestamp");
-        let mut meta = RecordMeta::new("id", "title", Status::Open, at);
+        let created = at(0);
+        let later = at(5);
+        let mut meta = RecordMeta::new("id", "title", Status::Open, created);
         meta.set_title("new title");
         meta.set_status(Status::Active);
         meta.touch(later);
         meta.set_started_at(Some(later));
-        meta.set_completed_at(Some(later));
 
         assert_eq!(meta.title().as_ref(), "new title");
-        assert_eq!(meta.status(), Status::Active);
+        assert_eq!(meta.status(), &Status::Active);
         assert_eq!(meta.updated_at(), later);
         assert_eq!(meta.started_at(), Some(later));
-        assert_eq!(meta.completed_at(), Some(later));
     }
 
     #[test]
-    fn mark_removed_sets_terminal_metadata() {
-        let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
-        let later = DateTime::<Utc>::from_timestamp(5, 0).expect("valid timestamp");
-        let mut meta = RecordMeta::new("id", "title", Status::Open, at);
+    fn mark_removed_sets_terminal_state() {
+        let created = at(0);
+        let later = at(5);
+        let mut meta = RecordMeta::new("id", "title", Status::Open, created);
         meta.mark_removed(later);
 
-        assert_eq!(meta.status(), Status::Removed);
-        assert_eq!(meta.completed_at(), Some(later));
+        assert_eq!(
+            meta.status(),
+            &Status::terminal(later, TerminalReason::Removed)
+        );
+        assert!(meta.is_terminal());
+        assert!(meta.is_removed());
+        assert_eq!(meta.terminal_at(), Some(later));
         assert_eq!(meta.updated_at(), later);
     }
 }

@@ -178,7 +178,6 @@ mod tests {
                         created_at: at,
                         updated_at: at,
                         started_at: Some(at),
-                        completed_at: None,
                     }
                 },
             }],

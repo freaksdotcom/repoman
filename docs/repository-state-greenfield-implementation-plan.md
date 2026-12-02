@@ -59,11 +59,12 @@ before the importer is implemented.
   `description`.
 - `plan_snapshots` adds `mode`, `owner`, `blocking_reason`,
   `cancellation_reason`, and `verification`.
-- All snapshot record types use `created_at`, `updated_at`, `started_at`, and
-  `completed_at`. `cancelled_at` and `deleted_at` are removed; terminal events
-  set `completed_at`.
+- All snapshot record types use `created_at`, `updated_at`, and `started_at`.
+  Terminal events carry one terminal timestamp and a terminal reason in
+  `Status::Terminal`. `cancelled_at` and `deleted_at` are removed.
 - `steps_json` objects carry `id`, `title`, `description`, `status`,
-  `verification`, `created_at`, `updated_at`, `started_at`, and `completed_at`.
+  `verification`, `created_at`, `updated_at`, and `started_at`. A terminal
+  status carries `at` and `reason`.
 - Add `legacy_imports` to map source events and detect import conflicts.
 - Add `vector_meta`, `embedding_chunks`, and `vec_chunks` for the sqlite-vec
   index.
@@ -170,7 +171,7 @@ snapshots that have no legacy event.
 - Implement add, edit, claim, block, waiting, deferred, resume, done, reopen,
   remove, restore, read, list, and history.
 - `waiting` and `deferred` set status `blocked` with `review_after`; `done`
-  sets status `completed`.
+  enters terminal state with reason `completed`.
 - Map `sort_order`, `tags_json`, `review_after`, and tombstones.
 - Enforce the shared status transition matrix and size limits.
 - Verify owner filtering and scheduled-work visibility.
@@ -180,7 +181,8 @@ snapshots that have no legacy event.
 - Implement read, list, put, remove, restore, history, and migrate.
 - Store the ordered section tree directly; the runtime type never parses a
   Markdown field to recover structure.
-- Map legacy `current` to `active` and legacy `removed` to `removed`.
+- Map legacy `current` to `active` and legacy `removed` to terminal reason
+  `removed`.
 - The legacy importer parses Markdown once; the context domain only validates
   section IDs, nesting, and sizes.
 - Derive the topic title from the first H1 or the topic ID. Derive the
@@ -192,10 +194,11 @@ snapshots that have no legacy event.
 
 - Implement plan and step lifecycle commands.
 - Preserve `mode`, `owner`, blocking and cancellation reasons, and verification.
-  Map legacy `cancelled_at` to `completed_at`.
+  Map legacy `cancelled_at` to the terminal timestamp with reason `cancelled`.
 - Preserve step descriptions and derive step titles from them.
 - Map legacy step status `pending` to `draft`, `in_progress` to `active`,
-  `completed` to `completed`, and `skipped` to `removed`.
+  `completed` to terminal reason `completed`, and `skipped` to terminal reason
+  `skipped`.
 - Enforce the shared status transition matrix, unique step IDs, and completion
   rules.
 
@@ -329,7 +332,7 @@ snapshots that have no legacy event.
 | `id` | `todo_id` | Immutable |
 | `title` | `title` | Exact |
 | `description` | `description` | Exact |
-| `status` | `status` | `in_progress` to `active`, `done` to `completed`, `waiting` and `deferred` to `blocked`; `removed_at` becomes `removed` |
+| `status` | `status` | `in_progress` to `active`, `done` to terminal `completed`, `waiting` and `deferred` to `blocked`; `removed_at` becomes terminal `removed` |
 | `owner` | `owner` | Exact |
 | `tags` | `tags_json` | Preserve the normalized list |
 | `order` | `sort_order` | Exact integer |
@@ -338,8 +341,8 @@ snapshots that have no legacy event.
 | `review_after` | `review_after` | v3; null for v1 and v2 |
 | `created_at` | `created_at` | Exact |
 | `updated_at` | `updated_at` | Exact |
-| `completed_at` | `completed_at` | Exact |
-| `removed_at` | `completed_at` | When non-null, set status `removed` and overwrite `completed_at` with this value |
+| `completed_at` | terminal `at` | Used when status is `done` |
+| `removed_at` | terminal `at` | When non-null, enter terminal state with reason `removed` and use this timestamp |
 | `links` | Link snapshots | Extracted in a second pass |
 
 Older schemas default absent fields: todo v1 and v2 get null `review_after` and
@@ -358,12 +361,12 @@ current archive has no such record.
 | --- | --- | --- |
 | `id` | `topic_id` | Immutable |
 | `content` | `sections_json` | Parsed once at import into the canonical section tree |
-| `status` | `status` | `current` to `active`; `removed` to `removed` and sets `completed_at` |
+| `status` | `status` | `current` to `active`; terminal statuses use matching terminal reasons |
 | `tags` | `tags_json` | Preserve the normalized list |
 | `links` | Link snapshots | Extracted in a second pass |
 | `created_at` | `created_at` | Exact |
 | `updated_at` | `updated_at` | Exact |
-| `removed_at` | `completed_at` | When non-null, set status `removed` and use as the terminal time |
+| `removed_at` | terminal `at` | When non-null, enter terminal state with reason `removed` and use this timestamp |
 
 Title and description are derived once at import, not copied:
 
@@ -379,7 +382,7 @@ Title and description are derived once at import, not copied:
 | `title` | `title` | Exact |
 | `objective` | `description` | Exact |
 | `mode` | `mode` | `explicit` or `dynamic` |
-| `status` | `status` | Same status names |
+| `status` | `status` | Live statuses retain their names; terminal statuses use matching terminal reasons |
 | `owner` | `owner` | Exact |
 | `tags` | `tags_json` | Preserve the normalized list |
 | `links` | Link snapshots | Extracted in a second pass |
@@ -390,9 +393,9 @@ Title and description are derived once at import, not copied:
 | `created_at` | `created_at` | Exact |
 | `updated_at` | `updated_at` | Exact |
 | `started_at` | `started_at` | Exact |
-| `completed_at` | `completed_at` | Exact |
-| `cancelled_at` | `completed_at` | When non-null and status is `cancelled`, use as the terminal time |
-| `removed_at` | `completed_at` | When non-null, set status `removed` and overwrite `completed_at` with this value |
+| `completed_at` | terminal `at` | Used when status is `completed` |
+| `cancelled_at` | terminal `at` | When non-null and status is `cancelled`, use as the terminal timestamp |
+| `removed_at` | terminal `at` | When non-null, enter terminal state with reason `removed` and use this timestamp |
 
 Legacy `retired_step_ids` is dropped. Step IDs are scoped to the current step
 list, and prior IDs remain in plan history.
@@ -404,12 +407,12 @@ Step mapping:
 | `id` | `id` | Immutable within the plan |
 | `description` | `description` | Exact text |
 | derived | `title` | First line or sentence, capped at 200 characters; fall back to the step ID |
-| `status` | `status` | `pending` to `draft`, `in_progress` to `active`, `completed` to `completed`, `skipped` to `removed` |
+| `status` | `status` | `pending` to `draft`, `in_progress` to `active`, `completed` to terminal `completed`, `skipped` to terminal `skipped` |
 | `verification` | `verification` | Exact |
 | `created_at` | `created_at` | Exact |
 | `updated_at` | `updated_at` | Exact |
 | `started_at` | `started_at` | Exact |
-| `completed_at` | `completed_at` | Exact |
+| `completed_at` | terminal `at` | Used for terminal step statuses |
 
 ### Legacy context parser
 
@@ -441,10 +444,10 @@ type stores the section tree directly and never parses Markdown for structure.
   known, walk each `(repository_key, source_domain, source_id)` in revision
   order and diff the link set against the previous snapshot, assigning link
   revisions 1..M to added and removed links.
-- Added link: append a live link snapshot with status `active`, `started_at`
-  set to the first appearance time, and `completed_at` null.
-- Removed link: append a snapshot with status `removed` and `completed_at` set
-  to the removal time. Existing unchanged link: append nothing.
+- Added link: append a live link snapshot with status `active` and `started_at`
+  set to the first appearance time.
+- Removed link: append a snapshot with terminal reason `removed` and the removal
+  time. Existing unchanged link: append nothing.
 - Use the source event time for the link snapshot `updated_at`. Keep the first
   appearance time as `created_at`.
 - Insert links even when the target is missing, then report the dangling link in

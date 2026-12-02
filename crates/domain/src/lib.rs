@@ -1,7 +1,8 @@
 //! Core domain types for repository state.
 //!
 //! Every record is a full snapshot at a positive [`Revision`]. All record kinds
-//! use the shared [`Status`] lifecycle, and removed records are tombstones.
+//! use the shared [`Status`] lifecycle. Terminal statuses carry a timestamp and
+//! reason, and removed or skipped records are tombstones.
 //! These types perform no I/O; persistence maps them to the SQLite schema and
 //! back.
 
@@ -29,5 +30,5 @@ pub use meta::{
 };
 pub use plan::{Plan, PlanMode, PlanStep};
 pub use repository::Repository;
-pub use status::Status;
+pub use status::{Status, TerminalReason, TerminalState};
 pub use todo::Todo;

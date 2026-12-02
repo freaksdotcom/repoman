@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use repository_state_domain::{
     ChangeAction, ContextTopic, LinkDomain, LinkType, Plan, PlanId, PlanMode, PlanStep, Revision,
-    Status, StepId, Todo, TodoId, TopicId,
+    Status, StepId, TerminalReason, Todo, TodoId, TopicId,
 };
 
 use crate::archive::LegacyEvent;
@@ -126,10 +126,18 @@ pub fn map_todo(
     let body: TodoBody = serde_json::from_str(&event.body)?;
     let created_at = parse_time(&body.created_at, &event.id)?;
     let updated_at = parse_time(&body.updated_at, &event.id)?;
+    let completed_at = parse_opt_time(body.completed_at.as_deref(), &event.id)?;
+    let removed_at = parse_opt_time(body.removed_at.as_deref(), &event.id)?;
 
     let mut todo = Todo::new(TodoId::new(body.id), body.title, created_at);
     todo.revision = revision;
-    todo.set_status(todo_status(&body.status, &event.id)?);
+    todo.set_status(todo_status(
+        &body.status,
+        completed_at,
+        removed_at,
+        updated_at,
+        &event.id,
+    )?);
     todo.set_description(body.description);
     todo.set_owner(body.owner);
     todo.set_sort_order(body.order);
@@ -138,11 +146,6 @@ pub fn map_todo(
     todo.set_review_after(parse_opt_time(body.review_after.as_deref(), &event.id)?);
     todo.set_tags(body.tags);
 
-    if let Some(removed_at) = parse_opt_time(body.removed_at.as_deref(), &event.id)? {
-        todo.meta.mark_removed(removed_at);
-    } else if let Some(completed_at) = parse_opt_time(body.completed_at.as_deref(), &event.id)? {
-        todo.meta.set_completed_at(Some(completed_at));
-    }
     todo.meta.touch(updated_at);
 
     Ok((todo, body.links))
@@ -156,19 +159,22 @@ pub fn map_context(
     let body: ContextBody = serde_json::from_str(&event.body)?;
     let created_at = parse_time(&body.created_at, &event.id)?;
     let updated_at = parse_time(&body.updated_at, &event.id)?;
+    let removed_at = parse_opt_time(body.removed_at.as_deref(), &event.id)?;
     let title = markdown::derive_title(&body.content).unwrap_or_else(|| body.id.clone());
     let description = markdown::derive_description(&body.content);
     let sections = markdown::parse_sections(&body.content, &title);
 
     let mut topic = ContextTopic::new(TopicId::new(body.id), title, description, created_at);
     topic.revision = revision;
-    topic.set_status(context_status(&body.status, &event.id)?);
+    topic.set_status(context_status(
+        &body.status,
+        updated_at,
+        removed_at,
+        &event.id,
+    )?);
     topic.set_sections(sections);
     topic.set_tags(body.tags);
 
-    if let Some(removed_at) = parse_opt_time(body.removed_at.as_deref(), &event.id)? {
-        topic.meta.mark_removed(removed_at);
-    }
     topic.meta.touch(updated_at);
 
     Ok((topic, body.links))
@@ -182,10 +188,20 @@ pub fn map_plan(
     let body: PlanBody = serde_json::from_str(&event.body)?;
     let created_at = parse_time(&body.created_at, &event.id)?;
     let updated_at = parse_time(&body.updated_at, &event.id)?;
+    let completed_at = parse_opt_time(body.completed_at.as_deref(), &event.id)?;
+    let cancelled_at = parse_opt_time(body.cancelled_at.as_deref(), &event.id)?;
+    let removed_at = parse_opt_time(body.removed_at.as_deref(), &event.id)?;
 
     let mut plan = Plan::new(PlanId::new(body.id), body.title, body.objective, created_at);
     plan.revision = revision;
-    plan.set_status(plan_status(&body.status, &event.id)?);
+    plan.set_status(plan_status(
+        &body.status,
+        completed_at,
+        cancelled_at,
+        removed_at,
+        updated_at,
+        &event.id,
+    )?);
     plan.set_mode(plan_mode(body.mode.as_deref(), &event.id)?);
     plan.set_owner(body.owner);
     plan.set_tags(body.tags);
@@ -194,15 +210,6 @@ pub fn map_plan(
     plan.set_verification(body.verification);
     plan.meta
         .set_started_at(parse_opt_time(body.started_at.as_deref(), &event.id)?);
-    plan.meta
-        .set_completed_at(parse_opt_time(body.completed_at.as_deref(), &event.id)?);
-
-    if let Some(cancelled_at) = parse_opt_time(body.cancelled_at.as_deref(), &event.id)? {
-        plan.meta.set_completed_at(Some(cancelled_at));
-    }
-    if let Some(removed_at) = parse_opt_time(body.removed_at.as_deref(), &event.id)? {
-        plan.meta.mark_removed(removed_at);
-    }
     plan.meta.touch(updated_at);
 
     let steps = map_steps(&body.steps, created_at, &event.id)?;
@@ -286,17 +293,17 @@ fn map_steps(
             step.description.clone(),
             created_at,
         );
-        mapped.set_status(step_status(&step.status, event_id)?);
+        let completed_at = parse_opt_time(step.completed_at.as_deref(), event_id)?;
+        mapped.set_status(step_status(
+            &step.status,
+            completed_at,
+            updated_at,
+            event_id,
+        )?);
         mapped.set_verification(step.verification.clone());
         mapped
             .meta
             .set_started_at(parse_opt_time(step.started_at.as_deref(), event_id)?);
-        mapped
-            .meta
-            .set_completed_at(parse_opt_time(step.completed_at.as_deref(), event_id)?);
-        if mapped.meta.status == Status::Removed && mapped.meta.completed_at.is_none() {
-            mapped.meta.set_completed_at(Some(updated_at));
-        }
         mapped.meta.touch(updated_at);
         mapped_steps.push(mapped);
     }
@@ -318,13 +325,25 @@ fn parse_opt_time(
     value.map(|value| parse_time(value, event_id)).transpose()
 }
 
-fn todo_status(value: &str, event_id: &str) -> Result<Status, ImportError> {
+fn todo_status(
+    value: &str,
+    completed_at: Option<DateTime<Utc>>,
+    removed_at: Option<DateTime<Utc>>,
+    updated_at: DateTime<Utc>,
+    event_id: &str,
+) -> Result<Status, ImportError> {
     match value {
         "open" => Ok(Status::Open),
         "in_progress" => Ok(Status::Active),
         "blocked" | "waiting" | "deferred" => Ok(Status::Blocked),
-        "done" => Ok(Status::Completed),
-        "removed" => Ok(Status::Removed),
+        "done" => Ok(Status::terminal(
+            completed_at.unwrap_or(updated_at),
+            TerminalReason::Completed,
+        )),
+        "removed" => Ok(Status::terminal(
+            removed_at.or(completed_at).unwrap_or(updated_at),
+            TerminalReason::Removed,
+        )),
         other => Err(ImportError::invalid(
             event_id,
             format!("unknown todo status {other:?}"),
@@ -332,15 +351,23 @@ fn todo_status(value: &str, event_id: &str) -> Result<Status, ImportError> {
     }
 }
 
-fn context_status(value: &str, event_id: &str) -> Result<Status, ImportError> {
+fn context_status(
+    value: &str,
+    updated_at: DateTime<Utc>,
+    removed_at: Option<DateTime<Utc>>,
+    event_id: &str,
+) -> Result<Status, ImportError> {
     match value {
         "current" | "active" => Ok(Status::Active),
         "draft" => Ok(Status::Draft),
         "open" => Ok(Status::Open),
         "blocked" => Ok(Status::Blocked),
-        "completed" => Ok(Status::Completed),
-        "cancelled" => Ok(Status::Cancelled),
-        "removed" => Ok(Status::Removed),
+        "completed" => Ok(Status::terminal(updated_at, TerminalReason::Completed)),
+        "cancelled" => Ok(Status::terminal(updated_at, TerminalReason::Cancelled)),
+        "removed" => Ok(Status::terminal(
+            removed_at.unwrap_or(updated_at),
+            TerminalReason::Removed,
+        )),
         other => Err(ImportError::invalid(
             event_id,
             format!("unknown context status {other:?}"),
@@ -348,15 +375,31 @@ fn context_status(value: &str, event_id: &str) -> Result<Status, ImportError> {
     }
 }
 
-fn plan_status(value: &str, event_id: &str) -> Result<Status, ImportError> {
+fn plan_status(
+    value: &str,
+    completed_at: Option<DateTime<Utc>>,
+    cancelled_at: Option<DateTime<Utc>>,
+    removed_at: Option<DateTime<Utc>>,
+    updated_at: DateTime<Utc>,
+    event_id: &str,
+) -> Result<Status, ImportError> {
     match value {
         "draft" => Ok(Status::Draft),
         "open" => Ok(Status::Open),
         "active" => Ok(Status::Active),
         "blocked" => Ok(Status::Blocked),
-        "completed" => Ok(Status::Completed),
-        "cancelled" => Ok(Status::Cancelled),
-        "removed" => Ok(Status::Removed),
+        "completed" => Ok(Status::terminal(
+            completed_at.unwrap_or(updated_at),
+            TerminalReason::Completed,
+        )),
+        "cancelled" => Ok(Status::terminal(
+            cancelled_at.or(completed_at).unwrap_or(updated_at),
+            TerminalReason::Cancelled,
+        )),
+        "removed" => Ok(Status::terminal(
+            removed_at.or(completed_at).unwrap_or(updated_at),
+            TerminalReason::Removed,
+        )),
         other => Err(ImportError::invalid(
             event_id,
             format!("unknown plan status {other:?}"),
@@ -364,15 +407,33 @@ fn plan_status(value: &str, event_id: &str) -> Result<Status, ImportError> {
     }
 }
 
-fn step_status(value: &str, event_id: &str) -> Result<Status, ImportError> {
+fn step_status(
+    value: &str,
+    completed_at: Option<DateTime<Utc>>,
+    updated_at: DateTime<Utc>,
+    event_id: &str,
+) -> Result<Status, ImportError> {
     match value {
         "pending" => Ok(Status::Draft),
         "open" => Ok(Status::Open),
         "in_progress" | "active" => Ok(Status::Active),
         "blocked" => Ok(Status::Blocked),
-        "completed" | "done" => Ok(Status::Completed),
-        "cancelled" => Ok(Status::Cancelled),
-        "skipped" | "removed" => Ok(Status::Removed),
+        "completed" | "done" => Ok(Status::terminal(
+            completed_at.unwrap_or(updated_at),
+            TerminalReason::Completed,
+        )),
+        "cancelled" => Ok(Status::terminal(
+            completed_at.unwrap_or(updated_at),
+            TerminalReason::Cancelled,
+        )),
+        "skipped" => Ok(Status::terminal(
+            completed_at.unwrap_or(updated_at),
+            TerminalReason::Skipped,
+        )),
+        "removed" => Ok(Status::terminal(
+            completed_at.unwrap_or(updated_at),
+            TerminalReason::Removed,
+        )),
         other => Err(ImportError::invalid(
             event_id,
             format!("unknown step status {other:?}"),

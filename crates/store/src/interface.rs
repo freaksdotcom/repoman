@@ -4,14 +4,17 @@ use chrono::{DateTime, Utc};
 
 use repository_state_domain::{
     ContextTopic, Link, LinkDomain, Plan, PlanId, RecordInfo, RecordRef, RecordTags, RepositoryKey,
-    Revision, Status, Todo, TodoId, TopicId,
+    Revision, Status, TerminalReason, Todo, TodoId, TopicId,
 };
 
 /// Filter for listing current records.
 #[derive(Debug, Clone, Default)]
 pub struct RecordFilter {
-    /// Exact status match.
+    /// Live status exact match. A terminal filter matches any terminal status;
+    /// use `terminal_reason` to narrow the reason.
     pub status: Option<Status>,
+    /// Exact terminal reason match, when the record is terminal.
+    pub terminal_reason: Option<TerminalReason>,
     /// Tags that must all be present.
     pub tags: Vec<String>,
     /// Exact owner match for todos and plans.
@@ -29,11 +32,20 @@ impl RecordFilter {
     /// Returns true when the record matches the status, tag, and tombstone
     /// filters.
     pub fn matches<T: RecordInfo + RecordTags>(&self, record: &T) -> bool {
-        if !self.include_removed && !record.status().is_live() {
+        if !self.include_removed && record.status().is_removed() {
             return false;
         }
-        if let Some(status) = self.status
-            && record.status() != status
+        if let Some(status) = &self.status
+            && if status.is_terminal() {
+                !record.status().is_terminal()
+            } else {
+                record.status() != status
+            }
+        {
+            return false;
+        }
+        if let Some(reason) = self.terminal_reason
+            && record.status().terminal_reason() != Some(reason)
         {
             return false;
         }

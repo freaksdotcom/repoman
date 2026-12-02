@@ -159,7 +159,7 @@ mod tests {
     use super::*;
     use crate::{
         RecordInfo, RecordLifecycle, RecordRevision, RecordTags, RecordTimestamps, Revision,
-        Status, TodoId,
+        Status, TerminalReason, TodoId,
     };
     use chrono::{DateTime, Utc};
 
@@ -173,7 +173,6 @@ mod tests {
                 created_at: at,
                 updated_at: at,
                 started_at: None,
-                completed_at: None,
             },
             revision: Revision::FIRST,
             description: String::new(),
@@ -193,8 +192,11 @@ mod tests {
         todo.meta.mark_removed(at);
         assert!(todo.is_removed());
         assert!(!todo.is_live());
-        assert_eq!(todo.meta.status, Status::Removed);
-        assert_eq!(todo.meta.completed_at, Some(at));
+        assert_eq!(
+            todo.meta.status,
+            Status::terminal(at, TerminalReason::Removed)
+        );
+        assert_eq!(todo.meta.terminal_at(), Some(at));
         assert_eq!(todo.meta.updated_at, at);
     }
 
@@ -213,7 +215,7 @@ mod tests {
         assert_eq!(todo.created_at(), todo.meta.created_at);
         assert_eq!(todo.updated_at(), todo.meta.updated_at);
         assert_eq!(todo.started_at(), todo.meta.started_at);
-        assert_eq!(todo.completed_at(), todo.meta.completed_at);
+        assert_eq!(todo.terminal_at(), todo.meta.terminal_at());
     }
 
     #[test]
@@ -221,7 +223,7 @@ mod tests {
         let todo = open_todo();
         assert_eq!(todo.id(), &TodoId::new("t1"));
         assert_eq!(todo.title().as_ref(), "title");
-        assert_eq!(todo.status(), Status::Open);
+        assert_eq!(todo.status(), &Status::Open);
     }
 
     #[test]

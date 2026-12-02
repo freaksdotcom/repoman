@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use repository_state_domain::{
     ChangeAction, ContextTopic, Link, LinkDomain, LinkId, LinkType, Plan, RecordRef, RepositoryKey,
-    Revision, Status, Todo,
+    Revision, Status, TerminalReason, Todo,
 };
 
 use crate::error::ImportError;
@@ -325,7 +325,6 @@ impl LinkHistory {
                     created_at: state.first_seen,
                     updated_at: occurred_at,
                     started_at: Some(state.first_seen),
-                    completed_at: None,
                 };
                 (original, link)
             };
@@ -347,14 +346,13 @@ impl LinkHistory {
                 let link = Link {
                     link_id: link_id.clone(),
                     revision,
-                    status: Status::Removed,
+                    status: Status::terminal(occurred_at, TerminalReason::Removed),
                     source: state.source.clone(),
                     target: state.target.clone(),
                     link_type: state.link_type,
                     created_at: state.first_seen,
                     updated_at: occurred_at,
                     started_at: Some(state.first_seen),
-                    completed_at: Some(occurred_at),
                 };
                 (original, link)
             };
@@ -721,7 +719,7 @@ fn event_order(event: &LegacyEvent) -> (String, String, i64, String) {
 mod tests {
     use super::*;
     use repository_state_domain::{
-        ChangeAction, LinkIndex, LinkLookup, RecordTags, StepId, TodoId,
+        ChangeAction, LinkIndex, LinkLookup, RecordTags, RecordTimestamps, StepId, TodoId,
     };
     use repository_state_store::{RecordFilter, RecordStore};
 
@@ -921,7 +919,7 @@ mod tests {
         assert_eq!(step.meta.id, StepId::new("s1"));
         assert_eq!(step.meta.title, "Do the thing");
         assert_eq!(step.description(), "Do the thing");
-        assert_eq!(step.meta.status, Status::Completed);
+        assert!(step.meta.status.is_completed());
 
         assert_eq!(archive.links.len(), 1);
         assert!(archive.links[0].current);
@@ -1016,15 +1014,18 @@ mod tests {
         assert_eq!(live.record.revision, Revision::FIRST);
         assert_eq!(live.record.created_at, at_0);
         assert_eq!(live.record.updated_at, at_0);
-        assert_eq!(live.record.completed_at, None);
+        assert_eq!(live.record.terminal_at(), None);
 
         let removed = &archive.links[1];
         assert!(removed.current);
-        assert_eq!(removed.record.status, Status::Removed);
+        assert_eq!(
+            removed.record.status,
+            Status::terminal(at_1, TerminalReason::Removed)
+        );
         assert_eq!(removed.record.revision.get(), 2);
         assert_eq!(removed.record.created_at, at_0);
         assert_eq!(removed.record.updated_at, at_1);
-        assert_eq!(removed.record.completed_at, Some(at_1));
+        assert_eq!(removed.record.terminal_at(), Some(at_1));
     }
 
     #[test]

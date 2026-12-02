@@ -250,7 +250,9 @@ impl RecordTags for ContextTopic {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{RecordLifecycle, RecordRevision, RecordTags, Revision, Status, TopicId};
+    use crate::{
+        RecordLifecycle, RecordRevision, RecordTags, Revision, Status, TerminalReason, TopicId,
+    };
     use chrono::{DateTime, Utc};
 
     #[test]
@@ -278,11 +280,10 @@ mod tests {
             meta: RecordMeta {
                 id: TopicId::new("t1"),
                 title: "title".to_owned(),
-                status: Status::Removed,
+                status: Status::terminal(at, TerminalReason::Removed),
                 created_at: at,
                 updated_at: at,
                 started_at: None,
-                completed_at: Some(at),
             },
             revision: Revision::FIRST,
             description: String::new(),

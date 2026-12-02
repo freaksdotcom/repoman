@@ -17,7 +17,7 @@ use thiserror::Error;
 use repository_state_domain::{
     ChangeAction, ContextSection, ContextTopic, Link, LinkDomain, LinkId, LinkType, Plan, PlanId,
     PlanMode, PlanStep, RecordMeta, RecordRef, RepositoryKey, Revision, StateError, StateErrorCode,
-    Status, Todo, TodoId, TopicId,
+    Status, TerminalReason, Todo, TodoId, TopicId,
 };
 use repository_state_store::{
     ImportChange, ImportSnapshot, ImportSummary, RecordFilter, RecordStore, SearchHit,
@@ -152,22 +152,38 @@ impl SqliteStore {
     }
 
     fn ensure_schema(&self) -> Result<(), SqliteStoreError> {
-        self.connection.execute_batch(SCHEMA)?;
+        self.connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );",
+        )?;
         let version: i64 = self.connection.query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
             [],
             |row| row.get(0),
         )?;
-        if version == 0 {
-            self.connection.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params![SUPPORTED_SCHEMA_VERSION, format_time(Utc::now())],
-            )?;
-        } else if version > SUPPORTED_SCHEMA_VERSION {
-            return Err(SqliteStoreError::SchemaTooNew {
-                found: version,
-                supported: SUPPORTED_SCHEMA_VERSION,
-            });
+        match version {
+            0 => {
+                self.connection.execute_batch(SCHEMA)?;
+                self.connection.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                    params![SUPPORTED_SCHEMA_VERSION, format_time(Utc::now())],
+                )?;
+            }
+            1 => migrate_v1_to_v2(&self.connection)?,
+            SUPPORTED_SCHEMA_VERSION => self.connection.execute_batch(SCHEMA)?,
+            version if version > SUPPORTED_SCHEMA_VERSION => {
+                return Err(SqliteStoreError::SchemaTooNew {
+                    found: version,
+                    supported: SUPPORTED_SCHEMA_VERSION,
+                });
+            }
+            version => {
+                return Err(SqliteStoreError::Invalid(format!(
+                    "unsupported schema version {version}"
+                )));
+            }
         }
         Ok(())
     }
@@ -436,7 +452,7 @@ impl RecordStore for SqliteStore {
             return Ok(Vec::new());
         };
         let query = format!(
-            "SELECT {LINK_COLUMNS} FROM current_links WHERE repository_id = ?1 AND source_domain = ?2 AND source_id = ?3 AND status <> 'removed'"
+            "SELECT {LINK_COLUMNS} FROM current_links WHERE repository_id = ?1 AND source_domain = ?2 AND source_id = ?3 AND status <> 'terminal'"
         );
         let mut statement = self.connection.prepare(&query)?;
         let rows = statement
@@ -457,7 +473,7 @@ impl RecordStore for SqliteStore {
             return Ok(Vec::new());
         };
         let query = format!(
-            "SELECT {LINK_COLUMNS} FROM current_links WHERE repository_id = ?1 AND target_domain = ?2 AND target_id = ?3 AND status <> 'removed'"
+            "SELECT {LINK_COLUMNS} FROM current_links WHERE repository_id = ?1 AND target_domain = ?2 AND target_id = ?3 AND status <> 'terminal'"
         );
         let mut statement = self.connection.prepare(&query)?;
         let rows = statement
@@ -548,13 +564,20 @@ impl RecordStore for SqliteStore {
         let repository_id = Self::ensure_repository(&transaction, repository)?;
         let current = transaction
             .query_row(
-                "SELECT revision, status FROM todo_snapshots WHERE repository_id = ?1 AND todo_id = ?2 ORDER BY revision DESC LIMIT 1",
+                "SELECT revision, status, terminal_at, terminal_reason FROM todo_snapshots WHERE repository_id = ?1 AND todo_id = ?2 ORDER BY revision DESC LIMIT 1",
                 params![repository_id, todo.meta.id.as_str()],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
             )
             .optional()?;
         let (next_revision, previous) =
-            next_snapshot_revision(current, expected_revision, todo.meta.status)?;
+            next_snapshot_revision(current, expected_revision, &todo.meta.status)?;
         todo.revision = next_revision;
 
         insert_todo_snapshot(
@@ -571,7 +594,7 @@ impl RecordStore for SqliteStore {
                 domain: "todo",
                 record_id: todo.meta.id.as_str(),
                 revision: next_revision,
-                action: action_for(previous, todo.meta.status),
+                action: action_for(previous.as_ref(), &todo.meta.status),
             },
             &self.actor,
             todo.meta.updated_at,
@@ -591,13 +614,20 @@ impl RecordStore for SqliteStore {
         let repository_id = Self::ensure_repository(&transaction, repository)?;
         let current = transaction
             .query_row(
-                "SELECT revision, status FROM plan_snapshots WHERE repository_id = ?1 AND plan_id = ?2 ORDER BY revision DESC LIMIT 1",
+                "SELECT revision, status, terminal_at, terminal_reason FROM plan_snapshots WHERE repository_id = ?1 AND plan_id = ?2 ORDER BY revision DESC LIMIT 1",
                 params![repository_id, plan.meta.id.as_str()],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
             )
             .optional()?;
         let (next_revision, previous) =
-            next_snapshot_revision(current, expected_revision, plan.meta.status)?;
+            next_snapshot_revision(current, expected_revision, &plan.meta.status)?;
         plan.revision = next_revision;
 
         insert_plan_snapshot(
@@ -614,7 +644,7 @@ impl RecordStore for SqliteStore {
                 domain: "plan",
                 record_id: plan.meta.id.as_str(),
                 revision: next_revision,
-                action: action_for(previous, plan.meta.status),
+                action: action_for(previous.as_ref(), &plan.meta.status),
             },
             &self.actor,
             plan.meta.updated_at,
@@ -634,13 +664,20 @@ impl RecordStore for SqliteStore {
         let repository_id = Self::ensure_repository(&transaction, repository)?;
         let current = transaction
             .query_row(
-                "SELECT revision, status FROM context_topic_snapshots WHERE repository_id = ?1 AND topic_id = ?2 ORDER BY revision DESC LIMIT 1",
+                "SELECT revision, status, terminal_at, terminal_reason FROM context_topic_snapshots WHERE repository_id = ?1 AND topic_id = ?2 ORDER BY revision DESC LIMIT 1",
                 params![repository_id, context.meta.id.as_str()],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
             )
             .optional()?;
         let (next_revision, previous) =
-            next_snapshot_revision(current, expected_revision, context.meta.status)?;
+            next_snapshot_revision(current, expected_revision, &context.meta.status)?;
         context.revision = next_revision;
 
         insert_context_snapshot(
@@ -657,7 +694,7 @@ impl RecordStore for SqliteStore {
                 domain: "context",
                 record_id: context.meta.id.as_str(),
                 revision: next_revision,
-                action: action_for(previous, context.meta.status),
+                action: action_for(previous.as_ref(), &context.meta.status),
             },
             &self.actor,
             context.meta.updated_at,
@@ -677,13 +714,20 @@ impl RecordStore for SqliteStore {
         let repository_id = Self::ensure_repository(&transaction, repository)?;
         let current = transaction
             .query_row(
-                "SELECT revision, status FROM link_snapshots WHERE repository_id = ?1 AND link_id = ?2 ORDER BY revision DESC LIMIT 1",
+                "SELECT revision, status, terminal_at, terminal_reason FROM link_snapshots WHERE repository_id = ?1 AND link_id = ?2 ORDER BY revision DESC LIMIT 1",
                 params![repository_id, link.link_id.as_str()],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
             )
             .optional()?;
         let (next_revision, previous) =
-            next_snapshot_revision(current, expected_revision, link.status)?;
+            next_snapshot_revision(current, expected_revision, &link.status)?;
         link.revision = next_revision;
 
         insert_link_snapshot(
@@ -700,7 +744,7 @@ impl RecordStore for SqliteStore {
                 domain: "link",
                 record_id: link.link_id.as_str(),
                 revision: next_revision,
-                action: link_action(previous, link.status),
+                action: link_action(previous.as_ref(), &link.status),
             },
             &self.actor,
             link.updated_at,
@@ -711,12 +755,166 @@ impl RecordStore for SqliteStore {
     }
 }
 
-const SUPPORTED_SCHEMA_VERSION: i64 = 1;
+const SUPPORTED_SCHEMA_VERSION: i64 = 2;
 
-const TODO_COLUMNS: &str = "todo_id, revision, title, description, status, owner, sort_order, verification, blocking_reason, review_after, tags_json, created_at, updated_at, started_at, completed_at";
-const PLAN_COLUMNS: &str = "plan_id, revision, title, description, mode, owner, steps_json, tags_json, status, blocking_reason, cancellation_reason, verification, created_at, updated_at, started_at, completed_at";
-const CONTEXT_COLUMNS: &str = "topic_id, revision, title, description, sections_json, tags_json, status, created_at, updated_at, started_at, completed_at";
-const LINK_COLUMNS: &str = "link_id, revision, status, source_domain, source_id, target_domain, target_id, link_type, created_at, updated_at, started_at, completed_at";
+fn migrate_v1_to_v2(connection: &Connection) -> Result<(), SqliteStoreError> {
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute_batch(
+        "DROP VIEW IF EXISTS current_todos;
+         DROP VIEW IF EXISTS current_context_topics;
+         DROP VIEW IF EXISTS current_plans;
+         DROP VIEW IF EXISTS current_links;
+         DROP INDEX IF EXISTS changes_record_revision_uq;
+         DROP INDEX IF EXISTS changes_repository_idx;
+         DROP INDEX IF EXISTS todo_snapshots_current_idx;
+         DROP INDEX IF EXISTS todo_snapshots_status_idx;
+         DROP INDEX IF EXISTS context_topic_snapshots_current_idx;
+         DROP INDEX IF EXISTS plan_snapshots_current_idx;
+         DROP INDEX IF EXISTS plan_snapshots_status_idx;
+         DROP INDEX IF EXISTS link_snapshots_current_idx;
+         DROP INDEX IF EXISTS link_snapshots_source_idx;
+         DROP INDEX IF EXISTS link_snapshots_target_idx;
+         ALTER TABLE todo_snapshots RENAME TO todo_snapshots_v1;
+         ALTER TABLE context_topic_snapshots RENAME TO context_topic_snapshots_v1;
+         ALTER TABLE plan_snapshots RENAME TO plan_snapshots_v1;
+         ALTER TABLE link_snapshots RENAME TO link_snapshots_v1;",
+    )?;
+    transaction.execute_batch(SCHEMA)?;
+    transaction.execute_batch(
+        "INSERT INTO todo_snapshots (
+            repository_id, todo_id, revision, title, description, status, owner, sort_order,
+            verification, blocking_reason, review_after, tags_json, created_at, updated_at,
+            started_at, terminal_at, terminal_reason
+         )
+         SELECT repository_id, todo_id, revision, title, description,
+            CASE WHEN status IN ('completed','cancelled','removed') THEN 'terminal' ELSE status END,
+            owner, sort_order, verification, blocking_reason, review_after, tags_json,
+            created_at, updated_at, started_at, completed_at,
+            CASE status WHEN 'completed' THEN 'completed'
+                        WHEN 'cancelled' THEN 'cancelled'
+                        WHEN 'removed' THEN 'removed' ELSE NULL END
+         FROM todo_snapshots_v1;
+
+         INSERT INTO context_topic_snapshots (
+            repository_id, topic_id, revision, title, description, sections_json, tags_json,
+            status, created_at, updated_at, started_at, terminal_at, terminal_reason
+         )
+         SELECT repository_id, topic_id, revision, title, description, sections_json, tags_json,
+            CASE WHEN status IN ('completed','cancelled','removed') THEN 'terminal' ELSE status END,
+            created_at, updated_at, started_at, completed_at,
+            CASE status WHEN 'completed' THEN 'completed'
+                        WHEN 'cancelled' THEN 'cancelled'
+                        WHEN 'removed' THEN 'removed' ELSE NULL END
+         FROM context_topic_snapshots_v1;
+
+         INSERT INTO plan_snapshots (
+            repository_id, plan_id, revision, title, description, mode, owner, steps_json,
+            tags_json, status, blocking_reason, cancellation_reason, verification,
+            created_at, updated_at, started_at, terminal_at, terminal_reason
+         )
+         SELECT repository_id, plan_id, revision, title, description, mode, owner, steps_json,
+            tags_json,
+            CASE WHEN status IN ('completed','cancelled','removed') THEN 'terminal' ELSE status END,
+            blocking_reason, cancellation_reason, verification,
+            created_at, updated_at, started_at, completed_at,
+            CASE status WHEN 'completed' THEN 'completed'
+                        WHEN 'cancelled' THEN 'cancelled'
+                        WHEN 'removed' THEN 'removed' ELSE NULL END
+         FROM plan_snapshots_v1;
+
+         INSERT INTO link_snapshots (
+            repository_id, link_id, revision, status, source_domain, source_id,
+            target_domain, target_id, link_type, created_at, updated_at, started_at,
+            terminal_at, terminal_reason
+         )
+         SELECT repository_id, link_id, revision,
+            CASE WHEN status IN ('completed','cancelled','removed') THEN 'terminal' ELSE status END,
+            source_domain, source_id, target_domain, target_id, link_type,
+            created_at, updated_at, started_at, completed_at,
+            CASE status WHEN 'completed' THEN 'completed'
+                        WHEN 'cancelled' THEN 'cancelled'
+                        WHEN 'removed' THEN 'removed' ELSE NULL END
+         FROM link_snapshots_v1;",
+    )?;
+    migrate_plan_step_json(&transaction)?;
+    transaction.execute_batch(
+        "DROP TABLE todo_snapshots_v1;
+         DROP TABLE context_topic_snapshots_v1;
+         DROP TABLE plan_snapshots_v1;
+         DROP TABLE link_snapshots_v1;
+         INSERT INTO schema_migrations (version, applied_at) VALUES (2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));",
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn migrate_plan_step_json(connection: &Connection) -> Result<(), SqliteStoreError> {
+    let rows = {
+        let mut statement = connection
+            .prepare("SELECT repository_id, plan_id, revision, steps_json FROM plan_snapshots")?;
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (repository_id, plan_id, revision, steps_json) in rows {
+        let mut steps: Vec<serde_json::Value> = serde_json::from_str(&steps_json)?;
+        for step in &mut steps {
+            migrate_plan_step_value(step);
+        }
+        connection.execute(
+            "UPDATE plan_snapshots SET steps_json = ?1 WHERE repository_id = ?2 AND plan_id = ?3 AND revision = ?4",
+            params![
+                serde_json::to_string(&steps)?,
+                repository_id,
+                plan_id,
+                revision
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn migrate_plan_step_value(step: &mut serde_json::Value) {
+    let Some(object) = step.as_object_mut() else {
+        return;
+    };
+    let Some(status) = object.get("status").and_then(serde_json::Value::as_str) else {
+        return;
+    };
+    let reason = match status {
+        "completed" => Some("completed"),
+        "cancelled" => Some("cancelled"),
+        "removed" => Some("removed"),
+        "skipped" => Some("skipped"),
+        _ => None,
+    };
+    let Some(reason) = reason else {
+        return;
+    };
+    let terminal_at = object
+        .get("completed_at")
+        .cloned()
+        .or_else(|| object.get("updated_at").cloned())
+        .or_else(|| object.get("created_at").cloned())
+        .unwrap_or(serde_json::Value::Null);
+    object.insert(
+        "status".to_owned(),
+        serde_json::json!({ "terminal": { "at": terminal_at, "reason": reason } }),
+    );
+    object.remove("completed_at");
+}
+
+const TODO_COLUMNS: &str = "todo_id, revision, title, description, status, owner, sort_order, verification, blocking_reason, review_after, tags_json, created_at, updated_at, started_at, terminal_at, terminal_reason";
+const PLAN_COLUMNS: &str = "plan_id, revision, title, description, mode, owner, steps_json, tags_json, status, blocking_reason, cancellation_reason, verification, created_at, updated_at, started_at, terminal_at, terminal_reason";
+const CONTEXT_COLUMNS: &str = "topic_id, revision, title, description, sections_json, tags_json, status, created_at, updated_at, started_at, terminal_at, terminal_reason";
+const LINK_COLUMNS: &str = "link_id, revision, status, source_domain, source_id, target_domain, target_id, link_type, created_at, updated_at, started_at, terminal_at, terminal_reason";
 
 struct TodoRow {
     todo_id: String,
@@ -733,7 +931,8 @@ struct TodoRow {
     created_at: String,
     updated_at: String,
     started_at: Option<String>,
-    completed_at: Option<String>,
+    terminal_at: Option<String>,
+    terminal_reason: Option<String>,
 }
 
 struct PlanRow {
@@ -752,7 +951,8 @@ struct PlanRow {
     created_at: String,
     updated_at: String,
     started_at: Option<String>,
-    completed_at: Option<String>,
+    terminal_at: Option<String>,
+    terminal_reason: Option<String>,
 }
 
 struct ContextRow {
@@ -766,7 +966,8 @@ struct ContextRow {
     created_at: String,
     updated_at: String,
     started_at: Option<String>,
-    completed_at: Option<String>,
+    terminal_at: Option<String>,
+    terminal_reason: Option<String>,
 }
 
 struct LinkRow {
@@ -781,7 +982,8 @@ struct LinkRow {
     created_at: String,
     updated_at: String,
     started_at: Option<String>,
-    completed_at: Option<String>,
+    terminal_at: Option<String>,
+    terminal_reason: Option<String>,
 }
 
 fn todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoRow> {
@@ -800,7 +1002,8 @@ fn todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoRow> {
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
         started_at: row.get(13)?,
-        completed_at: row.get(14)?,
+        terminal_at: row.get(14)?,
+        terminal_reason: row.get(15)?,
     })
 }
 
@@ -821,7 +1024,8 @@ fn plan_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlanRow> {
         created_at: row.get(12)?,
         updated_at: row.get(13)?,
         started_at: row.get(14)?,
-        completed_at: row.get(15)?,
+        terminal_at: row.get(15)?,
+        terminal_reason: row.get(16)?,
     })
 }
 
@@ -837,7 +1041,8 @@ fn context_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContextRow> {
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
         started_at: row.get(9)?,
-        completed_at: row.get(10)?,
+        terminal_at: row.get(10)?,
+        terminal_reason: row.get(11)?,
     })
 }
 
@@ -854,7 +1059,8 @@ fn link_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LinkRow> {
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
         started_at: row.get(10)?,
-        completed_at: row.get(11)?,
+        terminal_at: row.get(11)?,
+        terminal_reason: row.get(12)?,
     })
 }
 
@@ -862,11 +1068,14 @@ fn todo_from_row(row: TodoRow) -> Result<Todo, SqliteStoreError> {
     let meta = RecordMeta {
         id: TodoId::new(row.todo_id),
         title: row.title,
-        status: status_from_text(&row.status)?,
+        status: status_from_row(
+            &row.status,
+            row.terminal_at.as_deref(),
+            row.terminal_reason.as_deref(),
+        )?,
         created_at: parse_time(&row.created_at)?,
         updated_at: parse_time(&row.updated_at)?,
         started_at: opt_time(row.started_at.as_deref())?,
-        completed_at: opt_time(row.completed_at.as_deref())?,
     };
     Ok(Todo {
         meta,
@@ -885,11 +1094,14 @@ fn plan_from_row(row: PlanRow) -> Result<Plan, SqliteStoreError> {
     let meta = RecordMeta {
         id: PlanId::new(row.plan_id),
         title: row.title,
-        status: status_from_text(&row.status)?,
+        status: status_from_row(
+            &row.status,
+            row.terminal_at.as_deref(),
+            row.terminal_reason.as_deref(),
+        )?,
         created_at: parse_time(&row.created_at)?,
         updated_at: parse_time(&row.updated_at)?,
         started_at: opt_time(row.started_at.as_deref())?,
-        completed_at: opt_time(row.completed_at.as_deref())?,
     };
     let mode = PlanMode::from_text(&row.mode)
         .ok_or_else(|| SqliteStoreError::Invalid(format!("invalid plan mode {:?}", row.mode)))?;
@@ -911,11 +1123,14 @@ fn context_from_row(row: ContextRow) -> Result<ContextTopic, SqliteStoreError> {
     let meta = RecordMeta {
         id: TopicId::new(row.topic_id),
         title: row.title,
-        status: status_from_text(&row.status)?,
+        status: status_from_row(
+            &row.status,
+            row.terminal_at.as_deref(),
+            row.terminal_reason.as_deref(),
+        )?,
         created_at: parse_time(&row.created_at)?,
         updated_at: parse_time(&row.updated_at)?,
         started_at: opt_time(row.started_at.as_deref())?,
-        completed_at: opt_time(row.completed_at.as_deref())?,
     };
     Ok(ContextTopic {
         meta,
@@ -939,14 +1154,17 @@ fn link_from_row(row: LinkRow) -> Result<Link, SqliteStoreError> {
     Ok(Link {
         link_id: LinkId::new(row.link_id),
         revision: revision_from_i64(row.revision)?,
-        status: status_from_text(&row.status)?,
+        status: status_from_row(
+            &row.status,
+            row.terminal_at.as_deref(),
+            row.terminal_reason.as_deref(),
+        )?,
         source: RecordRef::new(source_domain, row.source_id),
         target: RecordRef::new(target_domain, row.target_id),
         link_type,
         created_at: parse_time(&row.created_at)?,
         updated_at: parse_time(&row.updated_at)?,
         started_at: opt_time(row.started_at.as_deref())?,
-        completed_at: opt_time(row.completed_at.as_deref())?,
     })
 }
 
@@ -976,8 +1194,8 @@ fn insert_todo_snapshot(
         "INSERT INTO todo_snapshots (
             repository_id, todo_id, revision, title, description, status, owner, sort_order,
             verification, blocking_reason, review_after, tags_json, created_at, updated_at,
-            started_at, completed_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16){}",
+            started_at, terminal_at, terminal_reason
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17){}",
         conflict.on_conflict("repository_id, todo_id, revision"),
     );
     let inserted = connection.execute(
@@ -998,7 +1216,11 @@ fn insert_todo_snapshot(
             format_time(todo.meta.created_at),
             format_time(todo.meta.updated_at),
             todo.meta.started_at.map(format_time),
-            todo.meta.completed_at.map(format_time),
+            todo.meta.terminal_at().map(format_time),
+            todo.meta
+                .status
+                .terminal_reason()
+                .map(|reason| reason.as_str()),
         ],
     )?;
     Ok(inserted > 0)
@@ -1015,8 +1237,8 @@ fn insert_plan_snapshot(
         "INSERT INTO plan_snapshots (
             repository_id, plan_id, revision, title, description, mode, owner, steps_json,
             tags_json, status, blocking_reason, cancellation_reason, verification,
-            created_at, updated_at, started_at, completed_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17){}",
+            created_at, updated_at, started_at, terminal_at, terminal_reason
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18){}",
         conflict.on_conflict("repository_id, plan_id, revision"),
     );
     let inserted = connection.execute(
@@ -1038,7 +1260,11 @@ fn insert_plan_snapshot(
             format_time(plan.meta.created_at),
             format_time(plan.meta.updated_at),
             plan.meta.started_at.map(format_time),
-            plan.meta.completed_at.map(format_time),
+            plan.meta.terminal_at().map(format_time),
+            plan.meta
+                .status
+                .terminal_reason()
+                .map(|reason| reason.as_str()),
         ],
     )?;
     Ok(inserted > 0)
@@ -1054,8 +1280,8 @@ fn insert_context_snapshot(
     let sql = format!(
         "INSERT INTO context_topic_snapshots (
             repository_id, topic_id, revision, title, description, sections_json, tags_json,
-            status, created_at, updated_at, started_at, completed_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12){}",
+            status, created_at, updated_at, started_at, terminal_at, terminal_reason
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13){}",
         conflict.on_conflict("repository_id, topic_id, revision"),
     );
     let inserted = connection.execute(
@@ -1072,7 +1298,12 @@ fn insert_context_snapshot(
             format_time(context.meta.created_at),
             format_time(context.meta.updated_at),
             context.meta.started_at.map(format_time),
-            context.meta.completed_at.map(format_time),
+            context.meta.terminal_at().map(format_time),
+            context
+                .meta
+                .status
+                .terminal_reason()
+                .map(|reason| reason.as_str()),
         ],
     )?;
     Ok(inserted > 0)
@@ -1088,8 +1319,9 @@ fn insert_link_snapshot(
     let sql = format!(
         "INSERT INTO link_snapshots (
             repository_id, link_id, revision, status, source_domain, source_id,
-            target_domain, target_id, link_type, created_at, updated_at, started_at, completed_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13){}",
+            target_domain, target_id, link_type, created_at, updated_at, started_at,
+            terminal_at, terminal_reason
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14){}",
         conflict.on_conflict("repository_id, link_id, revision"),
     );
     let inserted = connection.execute(
@@ -1107,19 +1339,20 @@ fn insert_link_snapshot(
             format_time(link.created_at),
             format_time(link.updated_at),
             link.started_at.map(format_time),
-            link.completed_at.map(format_time),
+            link.status.terminal_at().map(format_time),
+            link.status.terminal_reason().map(|reason| reason.as_str()),
         ],
     )?;
     Ok(inserted > 0)
 }
 
 fn next_snapshot_revision(
-    current: Option<(i64, String)>,
+    current: Option<(i64, String, Option<String>, Option<String>)>,
     expected: Option<Revision>,
-    next_status: Status,
+    next_status: &Status,
 ) -> Result<(Revision, Option<Status>), SqliteStoreError> {
     match current {
-        Some((revision, status)) => {
+        Some((revision, status, terminal_at, terminal_reason)) => {
             let current_revision = revision_from_i64(revision)?;
             if let Some(expected) = expected
                 && expected != current_revision
@@ -1129,8 +1362,11 @@ fn next_snapshot_revision(
                     current: Some(current_revision),
                 });
             }
-            let previous = status_from_text(&status)?;
-            if previous != next_status && !previous.can_transition_to(next_status) {
+            let previous =
+                status_from_row(&status, terminal_at.as_deref(), terminal_reason.as_deref())?;
+            if (previous.is_terminal() && next_status.is_terminal())
+                || (&previous != next_status && !previous.can_transition_to(next_status))
+            {
                 return Err(SqliteStoreError::InvalidTransition {
                     from: previous.as_str().to_owned(),
                     to: next_status.as_str().to_owned(),
@@ -1153,39 +1389,67 @@ fn next_snapshot_revision(
     }
 }
 
-fn action_for(previous: Option<Status>, next: Status) -> ChangeAction {
+fn action_for(previous: Option<&Status>, next: &Status) -> ChangeAction {
     let Some(previous) = previous else {
         return ChangeAction::Create;
     };
     if previous == next {
         return ChangeAction::Edit;
     }
-    if previous == Status::Removed {
-        return ChangeAction::Restore;
+    if let Some(reason) = previous.terminal_reason() {
+        return match reason {
+            TerminalReason::Removed | TerminalReason::Skipped => ChangeAction::Restore,
+            TerminalReason::Completed | TerminalReason::Cancelled => ChangeAction::Reopen,
+        };
     }
-    if matches!(previous, Status::Completed | Status::Cancelled)
-        && matches!(next, Status::Open | Status::Active)
-    {
-        return ChangeAction::Reopen;
-    }
-    match next {
-        Status::Removed => ChangeAction::Remove,
-        Status::Completed => ChangeAction::Complete,
-        Status::Cancelled => ChangeAction::Cancel,
-        Status::Active => ChangeAction::Start,
-        Status::Blocked => ChangeAction::Block,
-        _ => ChangeAction::Edit,
+    match next.terminal_reason() {
+        Some(TerminalReason::Removed) => ChangeAction::Remove,
+        Some(TerminalReason::Completed) => ChangeAction::Complete,
+        Some(TerminalReason::Cancelled) => ChangeAction::Cancel,
+        Some(TerminalReason::Skipped) => ChangeAction::SkipStep,
+        None => match next {
+            Status::Active => ChangeAction::Start,
+            Status::Blocked => ChangeAction::Block,
+            _ => ChangeAction::Edit,
+        },
     }
 }
 
-fn link_action(previous: Option<Status>, next: Status) -> ChangeAction {
-    if next == Status::Removed {
+fn link_action(previous: Option<&Status>, next: &Status) -> ChangeAction {
+    if next.is_removed() {
         return ChangeAction::RemoveLink;
     }
     match previous {
-        None | Some(Status::Removed) => ChangeAction::AddLink,
+        None => ChangeAction::AddLink,
+        Some(previous) if previous.is_removed() => ChangeAction::AddLink,
         Some(_) => ChangeAction::Edit,
     }
+}
+
+fn status_from_row(
+    status: &str,
+    terminal_at: Option<&str>,
+    terminal_reason: Option<&str>,
+) -> Result<Status, SqliteStoreError> {
+    if status == "terminal" {
+        let at = terminal_at.ok_or_else(|| {
+            SqliteStoreError::Invalid("terminal status is missing terminal_at".to_owned())
+        })?;
+        let reason = terminal_reason.ok_or_else(|| {
+            SqliteStoreError::Invalid("terminal status is missing terminal_reason".to_owned())
+        })?;
+        let reason = TerminalReason::from_text(reason).ok_or_else(|| {
+            SqliteStoreError::Invalid(format!("invalid terminal reason {reason:?}"))
+        })?;
+        return Ok(Status::terminal(parse_time(at)?, reason));
+    }
+    if terminal_at.is_some() || terminal_reason.is_some() {
+        return Err(SqliteStoreError::Invalid(
+            "non-terminal status has terminal metadata".to_owned(),
+        ));
+    }
+    Status::from_text(status)
+        .ok_or_else(|| SqliteStoreError::Invalid(format!("invalid status {status:?}")))
 }
 
 struct ChangeEntry<'a> {
@@ -1239,11 +1503,6 @@ fn revision_from_i64(value: i64) -> Result<Revision, SqliteStoreError> {
         .ok()
         .and_then(Revision::new)
         .ok_or_else(|| SqliteStoreError::Invalid(format!("invalid revision {value}")))
-}
-
-fn status_from_text(value: &str) -> Result<Status, SqliteStoreError> {
-    Status::from_text(value)
-        .ok_or_else(|| SqliteStoreError::Invalid(format!("invalid status {value:?}")))
 }
 
 fn snippet(text: &str, needle: &str) -> Option<String> {
@@ -1304,7 +1563,7 @@ CREATE TABLE IF NOT EXISTS todo_snapshots (
     revision INTEGER NOT NULL,
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','completed','cancelled','removed')),
+    status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','terminal')),
     owner TEXT,
     sort_order INTEGER NOT NULL DEFAULT 0,
     verification TEXT,
@@ -1314,11 +1573,14 @@ CREATE TABLE IF NOT EXISTS todo_snapshots (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
-    completed_at TEXT,
+    terminal_at TEXT,
+    terminal_reason TEXT,
     PRIMARY KEY (repository_id, todo_id, revision),
     CHECK (revision > 0),
-    CHECK (status <> 'completed' OR (completed_at IS NOT NULL AND verification IS NOT NULL)),
-    CHECK (status NOT IN ('completed','cancelled','removed') OR completed_at IS NOT NULL)
+    CHECK ((status = 'terminal') = (terminal_at IS NOT NULL)),
+    CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
+    CHECK (terminal_reason IS NULL OR terminal_reason IN ('completed','cancelled','removed','skipped')),
+    CHECK (status <> 'terminal' OR terminal_reason <> 'completed' OR verification IS NOT NULL)
 );
 
 CREATE TABLE IF NOT EXISTS context_topic_snapshots (
@@ -1329,14 +1591,17 @@ CREATE TABLE IF NOT EXISTS context_topic_snapshots (
     description TEXT NOT NULL DEFAULT '',
     sections_json TEXT NOT NULL DEFAULT '[]',
     tags_json TEXT NOT NULL DEFAULT '[]',
-    status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','completed','cancelled','removed')),
+    status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','terminal')),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
-    completed_at TEXT,
+    terminal_at TEXT,
+    terminal_reason TEXT,
     PRIMARY KEY (repository_id, topic_id, revision),
     CHECK (revision > 0),
-    CHECK (status NOT IN ('completed','cancelled','removed') OR completed_at IS NOT NULL)
+    CHECK ((status = 'terminal') = (terminal_at IS NOT NULL)),
+    CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
+    CHECK (terminal_reason IS NULL OR terminal_reason IN ('completed','cancelled','removed','skipped'))
 );
 
 CREATE TABLE IF NOT EXISTS plan_snapshots (
@@ -1349,25 +1614,28 @@ CREATE TABLE IF NOT EXISTS plan_snapshots (
     owner TEXT,
     steps_json TEXT NOT NULL DEFAULT '[]',
     tags_json TEXT NOT NULL DEFAULT '[]',
-    status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','completed','cancelled','removed')),
+    status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','terminal')),
     blocking_reason TEXT,
     cancellation_reason TEXT,
     verification TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
-    completed_at TEXT,
+    terminal_at TEXT,
+    terminal_reason TEXT,
     PRIMARY KEY (repository_id, plan_id, revision),
     CHECK (revision > 0),
     CHECK (status <> 'active' OR started_at IS NOT NULL),
-    CHECK (status NOT IN ('completed','cancelled','removed') OR completed_at IS NOT NULL)
+    CHECK ((status = 'terminal') = (terminal_at IS NOT NULL)),
+    CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
+    CHECK (terminal_reason IS NULL OR terminal_reason IN ('completed','cancelled','removed','skipped'))
 );
 
 CREATE TABLE IF NOT EXISTS link_snapshots (
     repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
     link_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','completed','cancelled','removed')),
+    status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','terminal')),
     source_domain TEXT NOT NULL CHECK (source_domain IN ('todo','context','plan')),
     source_id TEXT NOT NULL,
     target_domain TEXT NOT NULL CHECK (target_domain IN ('todo','context','plan')),
@@ -1376,10 +1644,13 @@ CREATE TABLE IF NOT EXISTS link_snapshots (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
-    completed_at TEXT,
+    terminal_at TEXT,
+    terminal_reason TEXT,
     PRIMARY KEY (repository_id, link_id, revision),
     CHECK (revision > 0),
-    CHECK (status NOT IN ('completed','cancelled','removed') OR completed_at IS NOT NULL)
+    CHECK ((status = 'terminal') = (terminal_at IS NOT NULL)),
+    CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
+    CHECK (terminal_reason IS NULL OR terminal_reason IN ('completed','cancelled','removed','skipped'))
 );
 
 CREATE VIEW IF NOT EXISTS current_todos AS
@@ -1431,7 +1702,7 @@ CREATE INDEX IF NOT EXISTS link_snapshots_target_idx
 #[cfg(test)]
 mod tests {
     use super::*;
-    use repository_state_domain::{ContextSection, PlanStep, SectionId, StepId};
+    use repository_state_domain::{ContextSection, PlanStep, RecordLifecycle, SectionId, StepId};
 
     fn store() -> SqliteStore {
         SqliteStore::open_in_memory("test@host").expect("store opens")
@@ -1491,13 +1762,8 @@ mod tests {
     fn rejects_stale_revisions_and_invalid_transitions() {
         let mut store = store();
         let repository = RepositoryKey::new("repo1");
-        store
-            .save_todo(
-                &repository,
-                Todo::new(TodoId::new("t1"), "Title", at(0)),
-                None,
-            )
-            .unwrap();
+        let open = Todo::new(TodoId::new("t1"), "Title", at(0));
+        store.save_todo(&repository, open, None).unwrap();
 
         let mut stale = store
             .todo(&repository, &TodoId::new("t1"))
@@ -1523,9 +1789,8 @@ mod tests {
             .todo(&repository, &TodoId::new("t1"))
             .unwrap()
             .expect("todo exists");
-        invalid.set_status(Status::Completed);
+        invalid.meta.mark_completed(at(1));
         invalid.set_verification(Some("ok".to_owned()));
-        invalid.meta.set_completed_at(Some(at(1)));
         let error = store
             .save_todo(&repository, invalid, Some(Revision::FIRST))
             .unwrap_err();
@@ -1560,7 +1825,6 @@ mod tests {
             created_at: at(0),
             updated_at: at(0),
             started_at: Some(at(0)),
-            completed_at: None,
         };
         store.save_link(&repository, link, None).unwrap();
 
@@ -1746,7 +2010,30 @@ mod tests {
             )
             .unwrap();
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].meta.status, Status::Removed);
+        assert!(all[0].is_removed());
+    }
+
+    #[test]
+    fn completed_records_remain_in_default_lists() {
+        let mut store = store();
+        let repository = RepositoryKey::new("repo1");
+        let mut active = Todo::new(TodoId::new("t1"), "Title", at(0));
+        active.set_status(Status::Active);
+        store.save_todo(&repository, active, None).unwrap();
+
+        let mut todo = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .expect("todo exists");
+        todo.meta.mark_completed(at(1));
+        todo.set_verification(Some("verified".to_owned()));
+        store
+            .save_todo(&repository, todo, Some(Revision::FIRST))
+            .unwrap();
+
+        let todos = store.todos(&repository, &RecordFilter::default()).unwrap();
+        assert_eq!(todos.len(), 1);
+        assert!(todos[0].meta.status.is_completed());
     }
 
     #[test]
@@ -1766,14 +2053,12 @@ mod tests {
             created_at: at(0),
             updated_at: at(0),
             started_at: Some(at(0)),
-            completed_at: None,
         };
         store.save_link(&repository, link.clone(), None).unwrap();
         assert_eq!(store.links_from(&repository, &source).unwrap().len(), 1);
 
-        link.status = Status::Removed;
+        link.status = Status::terminal(at(1), TerminalReason::Removed);
         link.updated_at = at(1);
-        link.completed_at = Some(at(1));
         let removed = store
             .save_link(&repository, link, Some(Revision::FIRST))
             .unwrap();
@@ -1784,7 +2069,6 @@ mod tests {
         let mut restored = removed;
         restored.status = Status::Active;
         restored.updated_at = at(2);
-        restored.completed_at = None;
         let restored = store
             .save_link(
                 &repository,
@@ -1887,7 +2171,6 @@ mod tests {
             .unwrap()
             .expect("todo exists");
         todo.set_status(Status::Open);
-        todo.meta.set_completed_at(None);
         todo.meta.touch(at(4));
         store
             .save_todo(
@@ -1919,9 +2202,8 @@ mod tests {
         open.revision = Revision::FIRST;
         let mut completed = open.clone();
         completed.revision = Revision::new(2).expect("valid revision");
-        completed.set_status(Status::Completed);
+        completed.set_status(Status::terminal(at(1), TerminalReason::Completed));
         completed.set_verification(Some("ok".to_owned()));
-        completed.meta.set_completed_at(Some(at(1)));
         completed.meta.touch(at(1));
 
         let create = ChangeAction::Create;
@@ -1969,7 +2251,7 @@ mod tests {
             .unwrap()
             .expect("todo exists");
         assert_eq!(current.revision.get(), 2);
-        assert_eq!(current.meta.status, Status::Completed);
+        assert!(current.meta.status.is_completed());
 
         let rows: Vec<(String, String, String)> = store
             .connection
@@ -1991,5 +2273,219 @@ mod tests {
         assert_eq!(again.skipped_snapshots, 2);
         assert_eq!(again.changes, 0);
         assert_eq!(again.skipped_changes, 2);
+    }
+
+    #[test]
+    fn migrates_v1_terminal_statuses_and_plan_steps() {
+        const V1_SCHEMA: &str = r#"
+            CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+            CREATE TABLE repositories (
+                repository_id INTEGER PRIMARY KEY,
+                repository_key TEXT NOT NULL UNIQUE,
+                origin_url TEXT,
+                superseded_by INTEGER,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE todo_snapshots (
+                repository_id INTEGER NOT NULL, todo_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
+                owner TEXT, sort_order INTEGER NOT NULL, verification TEXT,
+                blocking_reason TEXT, review_after TEXT, tags_json TEXT NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL, started_at TEXT,
+                completed_at TEXT,
+                PRIMARY KEY (repository_id, todo_id, revision)
+            );
+            CREATE TABLE context_topic_snapshots (
+                repository_id INTEGER NOT NULL, topic_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                title TEXT NOT NULL, description TEXT NOT NULL, sections_json TEXT NOT NULL,
+                tags_json TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL, started_at TEXT, completed_at TEXT,
+                PRIMARY KEY (repository_id, topic_id, revision)
+            );
+            CREATE TABLE plan_snapshots (
+                repository_id INTEGER NOT NULL, plan_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                title TEXT NOT NULL, description TEXT NOT NULL, mode TEXT NOT NULL, owner TEXT,
+                steps_json TEXT NOT NULL, tags_json TEXT NOT NULL, status TEXT NOT NULL,
+                blocking_reason TEXT, cancellation_reason TEXT, verification TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL, started_at TEXT,
+                completed_at TEXT,
+                PRIMARY KEY (repository_id, plan_id, revision)
+            );
+            CREATE TABLE link_snapshots (
+                repository_id INTEGER NOT NULL, link_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                status TEXT NOT NULL, source_domain TEXT NOT NULL, source_id TEXT NOT NULL,
+                target_domain TEXT NOT NULL, target_id TEXT NOT NULL,
+                link_type TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                started_at TEXT, completed_at TEXT,
+                PRIMARY KEY (repository_id, link_id, revision)
+            );
+        "#;
+
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(V1_SCHEMA).unwrap();
+        connection
+            .execute(
+                "INSERT INTO schema_migrations VALUES (1, ?1)",
+                [format_time(at(0))],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO repositories VALUES (1, 'repo1', NULL, NULL, ?1)",
+                [format_time(at(0))],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO todo_snapshots VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16
+                )",
+                params![
+                    1,
+                    "t1",
+                    1,
+                    "Todo",
+                    "",
+                    "completed",
+                    Option::<String>::None,
+                    0,
+                    "verified",
+                    Option::<String>::None,
+                    Option::<String>::None,
+                    "[]",
+                    format_time(at(0)),
+                    format_time(at(1)),
+                    Option::<String>::None,
+                    format_time(at(1)),
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO context_topic_snapshots VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
+                )",
+                params![
+                    1,
+                    "c1",
+                    1,
+                    "Context",
+                    "",
+                    "[]",
+                    "[]",
+                    "removed",
+                    format_time(at(0)),
+                    format_time(at(1)),
+                    Option::<String>::None,
+                    format_time(at(1)),
+                ],
+            )
+            .unwrap();
+        let steps = serde_json::json!([{
+            "id": "s1",
+            "title": "Step",
+            "description": "Do it",
+            "status": "completed",
+            "verification": "verified",
+            "created_at": format_time(at(0)),
+            "updated_at": format_time(at(1)),
+            "started_at": format_time(at(0)),
+            "completed_at": format_time(at(1))
+        }]);
+        connection
+            .execute(
+                "INSERT INTO plan_snapshots VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17
+                )",
+                params![
+                    1,
+                    "p1",
+                    1,
+                    "Plan",
+                    "Objective",
+                    "explicit",
+                    Option::<String>::None,
+                    steps.to_string(),
+                    "[]",
+                    "completed",
+                    Option::<String>::None,
+                    Option::<String>::None,
+                    "verified",
+                    format_time(at(0)),
+                    format_time(at(1)),
+                    format_time(at(0)),
+                    format_time(at(1)),
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO link_snapshots VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
+                )",
+                params![
+                    1,
+                    "l1",
+                    1,
+                    "removed",
+                    "plan",
+                    "p1",
+                    "todo",
+                    "t1",
+                    "references",
+                    format_time(at(0)),
+                    format_time(at(1)),
+                    format_time(at(0)),
+                    format_time(at(1)),
+                ],
+            )
+            .unwrap();
+
+        migrate_v1_to_v2(&connection).unwrap();
+
+        let version: i64 = connection
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, 2);
+
+        let todo: (String, Option<String>, Option<String>) = connection
+            .query_row(
+                "SELECT status, terminal_at, terminal_reason FROM todo_snapshots",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(todo.0, "terminal");
+        assert_eq!(todo.1.as_deref(), Some(format_time(at(1)).as_str()));
+        assert_eq!(todo.2.as_deref(), Some("completed"));
+
+        let context: (String, Option<String>) = connection
+            .query_row(
+                "SELECT status, terminal_reason FROM context_topic_snapshots",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(context, ("terminal".to_owned(), Some("removed".to_owned())));
+
+        let steps_json: String = connection
+            .query_row("SELECT steps_json FROM plan_snapshots", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let steps: Vec<PlanStep> = serde_json::from_str(&steps_json).unwrap();
+        assert!(steps[0].meta.status.is_completed());
+        assert_eq!(steps[0].meta.terminal_at(), Some(at(1)));
+
+        let link: (String, Option<String>) = connection
+            .query_row(
+                "SELECT status, terminal_reason FROM link_snapshots",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(link, ("terminal".to_owned(), Some("removed".to_owned())));
     }
 }

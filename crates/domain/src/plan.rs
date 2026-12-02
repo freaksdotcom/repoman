@@ -279,8 +279,8 @@ impl Plan {
     pub fn can_complete(&self) -> bool {
         self.steps
             .iter()
-            .filter(|step| step.meta.status != Status::Removed)
-            .all(|step| step.meta.status == Status::Completed)
+            .filter(|step| !step.meta.status.is_removed())
+            .all(|step| step.meta.status.is_completed())
     }
 }
 
@@ -315,7 +315,6 @@ mod tests {
                 created_at: at,
                 updated_at: at,
                 started_at: None,
-                completed_at: None,
             },
             description: "Detailed instructions.".to_owned(),
             verification: None,
