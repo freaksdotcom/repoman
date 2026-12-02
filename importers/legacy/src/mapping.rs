@@ -164,11 +164,14 @@ pub fn map_context(
     let created_at = parse_time(&body.created_at, &event.id)?;
     let updated_at = parse_time(&body.updated_at, &event.id)?;
     let removed_at = parse_opt_time(body.removed_at.as_deref(), &event.id)?;
-    let title = markdown::derive_title(&body.content).unwrap_or_else(|| body.id.clone());
-    let description = markdown::derive_description(&body.content);
-    let sections = markdown::parse_sections(&body.content, &title);
+    let parsed = markdown::parse_context(&body.content, &body.id);
 
-    let mut topic = ContextTopic::new(TopicId::new(body.id), title, description, created_at);
+    let mut topic = ContextTopic::new(
+        TopicId::new(body.id),
+        parsed.title,
+        parsed.description,
+        created_at,
+    );
     topic.set_revision(revision);
     topic.set_status(context_status(
         &body.status,
@@ -176,7 +179,7 @@ pub fn map_context(
         removed_at,
         &event.id,
     )?);
-    topic.set_sections(sections);
+    topic.set_sections(parsed.sections);
     topic.set_tags(
         Tags::try_from(body.tags)
             .map_err(|error| ImportError::invalid(&event.id, error.to_string()))?,

@@ -413,22 +413,25 @@ Step mapping:
 
 ### Legacy context parser
 
-The importer parses legacy `content` once into structured sections. The runtime
-type stores the section tree directly and never parses Markdown for structure.
+The importer parses legacy `content` once into a title, top-level description,
+and structured sections. The runtime type stores the section tree directly and
+never parses Markdown for structure.
 
 - Split on ATX headings (`#{1,6}` followed by whitespace).
 - Ignore heading-like lines inside fenced code blocks.
 - Treat setext headings as body text. Only ATX headings start a section.
-- Content before the first heading becomes a top-level `intro` section with
-  heading equal to the derived title.
-- Each heading starts a section. The body runs until the next heading. Nest the
-  section under the nearest preceding heading with a lower level.
+- The first H1 supplies the topic title and is not stored as a section.
+- Content before the first H1 and the H1 body before the next heading become the
+  top-level description.
+- Each remaining heading starts a section. The body runs until the next heading.
+  Nest the section under the nearest preceding heading with a lower level.
 - Section ID is the slugified heading. Duplicate slugs get `-2`, `-3`, and so
   on.
 - Use heading levels to build nesting, and preserve body whitespace and code
   blocks.
-- If there are no headings, create one section `content` with the derived title
-  and the full `content` as its body.
+- If there is no H1, use the topic ID as the title.
+- If there are no headings, the full `content` becomes the description and the
+  section list is empty.
 
 ### Link reconstruction
 

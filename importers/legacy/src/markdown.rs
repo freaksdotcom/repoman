@@ -28,80 +28,50 @@ fn atx_heading(line: &str) -> Option<(u8, String)> {
     Some((hashes as u8, heading))
 }
 
-/// Returns the first ATX H1 outside fenced code blocks.
-pub fn derive_title(content: &str) -> Option<String> {
-    let mut in_fence = false;
-    for line in content.lines() {
-        if is_fence(line) {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
-        if let Some((1, heading)) = atx_heading(line)
-            && !heading.is_empty()
-        {
-            return Some(heading);
-        }
-    }
-    None
+/// Parsed legacy context content.
+pub struct ParsedContext {
+    /// Topic title supplied by the first H1, or the caller's fallback.
+    pub title: String,
+    /// Top-level body text before the first stored section.
+    pub description: String,
+    /// Nested sections below the title.
+    pub sections: Vec<ContextSection>,
 }
 
-/// Returns the first non-heading paragraph, collapsed and capped at 500 chars.
-pub fn derive_description(content: &str) -> String {
-    let mut in_fence = false;
-    let mut paragraph = Vec::new();
-    for line in content.lines() {
-        if is_fence(line) {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
-        if atx_heading(line).is_some() {
-            continue;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            if !paragraph.is_empty() {
-                break;
-            }
-            continue;
-        }
-        paragraph.push(trimmed);
-    }
-    paragraph.join(" ").chars().take(500).collect()
-}
-
-/// Parses legacy Markdown into a nested section tree.
+/// Parses legacy Markdown into a title, top-level description, and sections.
 ///
-/// Headings become sections, heading depth becomes nesting, and content before
-/// the first heading becomes an `intro` section. With no headings, the whole
-/// content becomes a single `content` section.
-pub fn parse_sections(content: &str, default_title: &str) -> Vec<ContextSection> {
-    let (intro, flat) = parse_flat(content);
-    if flat.is_empty() {
-        return vec![ContextSection::new(
-            SectionId::new("content"),
-            default_title,
-            content.trim(),
-        )];
-    }
-
+/// The first H1 supplies the title and is not stored as a section. Content
+/// before that H1 and the H1 body before the next heading become the top-level
+/// description. Remaining headings become sections nested by level. With no
+/// headings, the whole content becomes the description and there are no
+/// sections.
+pub fn parse_context(content: &str, default_title: &str) -> ParsedContext {
+    let (intro, mut flat) = parse_flat(content);
+    let (title, description) = match flat
+        .iter()
+        .position(|section| section.level == 1 && !section.heading.is_empty())
+    {
+        Some(index) => {
+            let title_section = flat.remove(index);
+            let mut parts = Vec::new();
+            if !intro.trim().is_empty() {
+                parts.push(intro.trim().to_owned());
+            }
+            if !title_section.body.trim().is_empty() {
+                parts.push(title_section.body.trim().to_owned());
+            }
+            (title_section.heading, parts.join("\n\n"))
+        }
+        None => (default_title.to_owned(), intro.trim().to_owned()),
+    };
     let mut slugs = HashMap::new();
-    let mut roots = Vec::new();
-    if !intro.trim().is_empty() {
-        roots.push(ContextSection::new(
-            SectionId::new("intro"),
-            default_title,
-            intro.trim(),
-        ));
-    }
     let mut index = 0;
-    roots.extend(build_nodes(&flat, &mut index, 0, &mut slugs));
-    roots
+    let sections = build_nodes(&flat, &mut index, 0, &mut slugs);
+    ParsedContext {
+        title,
+        description,
+        sections,
+    }
 }
 
 fn parse_flat(content: &str) -> (String, Vec<FlatSection>) {
@@ -210,49 +180,62 @@ mod tests {
     #[test]
     fn nests_sections_by_heading_level() {
         let content = "# Top\n\nintro\n\n## Child\n\nchild body\n\n### Grandchild\n\ngrandchild body\n\n## Sibling\n\nsibling body\n";
-        let sections = parse_sections(content, "Title");
-        assert_eq!(sections.len(), 1);
-        let top = &sections[0];
-        assert_eq!(top.heading(), "Top");
-        assert_eq!(top.children().len(), 2);
-        let child = &top.children()[0];
+        let parsed = parse_context(content, "Title");
+        assert_eq!(parsed.title, "Top");
+        assert_eq!(parsed.description, "intro");
+        assert_eq!(parsed.sections.len(), 2);
+        let child = &parsed.sections[0];
         assert_eq!(child.heading(), "Child");
         assert_eq!(child.children().len(), 1);
         assert_eq!(child.children()[0].heading(), "Grandchild");
-        assert_eq!(top.children()[1].heading(), "Sibling");
+        assert_eq!(parsed.sections[1].heading(), "Sibling");
     }
 
     #[test]
     fn ignores_headings_inside_fences() {
         let content = "# Top\n\n```\n# Not a heading\n```\n\n## Child\n\nbody\n";
-        let sections = parse_sections(content, "Title");
-        assert_eq!(sections[0].children().len(), 1);
+        let parsed = parse_context(content, "Title");
+        assert_eq!(parsed.title, "Top");
+        assert_eq!(parsed.description, "```\n# Not a heading\n```");
+        assert_eq!(parsed.sections.len(), 1);
+        assert_eq!(parsed.sections[0].heading(), "Child");
     }
 
     #[test]
-    fn no_headings_produces_content_section() {
-        let sections = parse_sections("plain text", "Title");
-        assert_eq!(sections.len(), 1);
-        assert_eq!(sections[0].id(), &SectionId::new("content"));
-        assert_eq!(sections[0].heading(), "Title");
-        assert_eq!(sections[0].description(), "plain text");
+    fn no_headings_produces_description_only() {
+        let parsed = parse_context("plain text", "Title");
+        assert_eq!(parsed.title, "Title");
+        assert_eq!(parsed.description, "plain text");
+        assert!(parsed.sections.is_empty());
     }
 
     #[test]
     fn duplicate_headings_get_unique_ids() {
-        let content = "# Same\n\none\n\n# Same\n\ntwo\n";
-        let sections = parse_sections(content, "Title");
-        assert_eq!(sections[0].id(), &SectionId::new("same"));
-        assert_eq!(sections[1].id(), &SectionId::new("same-2"));
+        let content = "# Title\n\n# Same\n\none\n\n# Same\n\ntwo\n";
+        let parsed = parse_context(content, "Title");
+        assert_eq!(parsed.sections[0].id(), &SectionId::new("same"));
+        assert_eq!(parsed.sections[1].id(), &SectionId::new("same-2"));
     }
 
     #[test]
-    fn derives_title_and_description() {
+    fn first_h1_becomes_title_and_its_body_becomes_description() {
         let content = "# Real Title\n\nFirst paragraph\ncontinues here.\n\nSecond.\n";
-        assert_eq!(derive_title(content).as_deref(), Some("Real Title"));
+        let parsed = parse_context(content, "Fallback");
+        assert_eq!(parsed.title, "Real Title");
         assert_eq!(
-            derive_description(content),
-            "First paragraph continues here."
+            parsed.description,
+            "First paragraph\ncontinues here.\n\nSecond."
         );
+        assert!(parsed.sections.is_empty());
+    }
+
+    #[test]
+    fn content_before_h1_and_h1_body_are_combined_in_description() {
+        let content = "preamble\n\n# Title\n\nbody\n\n## Child\n\nchild body\n";
+        let parsed = parse_context(content, "Fallback");
+        assert_eq!(parsed.title, "Title");
+        assert_eq!(parsed.description, "preamble\n\nbody");
+        assert_eq!(parsed.sections.len(), 1);
+        assert_eq!(parsed.sections[0].heading(), "Child");
     }
 }

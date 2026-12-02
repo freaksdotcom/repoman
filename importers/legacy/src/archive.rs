@@ -907,7 +907,9 @@ mod tests {
         assert_eq!(context.meta().title(), "Topic");
         assert_eq!(context.description(), "First paragraph.");
         assert_eq!(context.sections().len(), 1);
-        assert_eq!(context.sections()[0].children().len(), 1);
+        assert_eq!(context.sections()[0].heading(), "Child");
+        assert_eq!(context.sections()[0].description(), "Child body.");
+        assert!(context.sections()[0].children().is_empty());
 
         assert_eq!(archive.plans.len(), 1);
         let plan = &archive.plans[0].record;
