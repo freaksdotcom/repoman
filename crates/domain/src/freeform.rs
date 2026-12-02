@@ -17,11 +17,11 @@ pub struct FreeformRecord {
     #[serde(flatten)]
     meta: RecordMeta<FreeformRecordId>,
     /// Arbitrary JSON body.
-    pub body: Value,
+    body: Value,
     /// Labels used for filtering and grouping.
-    pub tags: Vec<String>,
+    tags: Vec<String>,
     /// Stored owner text, if assigned.
-    pub owner: Option<String>,
+    owner: Option<String>,
 }
 
 impl FreeformRecord {
