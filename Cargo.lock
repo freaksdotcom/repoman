@@ -466,6 +466,7 @@ name = "repository-state"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "repository-state-domain",
  "repository-state-store",

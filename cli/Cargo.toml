@@ -8,6 +8,7 @@ repository-state-domain.workspace = true
 repository-state-store.workspace = true
 repository-state-store-sqlite.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
 clap.workspace = true
 sha2.workspace = true
 serde.workspace = true

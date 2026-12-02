@@ -2,7 +2,6 @@
 
 use std::env;
 use std::fmt::Write as _;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -10,6 +9,7 @@ use repository_state_store_sqlite::diagnostics::{self, StatusCounts, StoreDiagno
 use serde::Serialize;
 
 use crate::config;
+use crate::output::write_stdout;
 use crate::repository::{self, RepositoryDiagnostics};
 
 /// Complete output of `repository-state diag`.
@@ -416,20 +416,6 @@ fn write_status_line(output: &mut String, label: &str, counts: &StatusCounts) {
 fn display_path(path: Option<&Path>) -> String {
     path.map(|path| path.display().to_string())
         .unwrap_or_else(|| "<unavailable>".to_owned())
-}
-
-fn write_stdout(value: &str) -> anyhow::Result<()> {
-    let mut stdout = io::stdout().lock();
-    let result = if value.ends_with('\n') {
-        write!(stdout, "{value}")
-    } else {
-        writeln!(stdout, "{value}")
-    };
-    match result {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        Err(error) => Err(error.into()),
-    }
 }
 
 #[cfg(test)]

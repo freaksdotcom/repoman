@@ -715,8 +715,12 @@ repository-state index [--all] [--json]
 repository-state reindex [--json]
 repository-state vector status [--json]
 
+repository-state todo [list|read|show] [TASK_ID] [--all-repos] [--status STATUS]...
+                       [--include-archived] [--tag TAG] [--owner OWNER]
+                       [--due-by TIMESTAMP] [--limit N] [--cursor CURSOR]
+                       [--fields FIELDS] [--json]
 repository-state todo add|edit|claim|block|waiting|deferred|resume|done|reopen|
-                        remove|restore|read|list|history
+                        remove|restore|validate|migrate|migrate-json
 repository-state context read|list|put|remove|restore|history|migrate
 repository-state plans add|edit|start|block|step|complete|cancel|remove|restore|
                        read|list|history
@@ -730,6 +734,14 @@ path, the exact locator that was hashed, and the database path and file status.
 When the database exists, it also reports known repositories, current and stored
 record counts by type, current status counts, and the change-feed size. It does
 not create or modify the database.
+
+`todo` without an action acts like `list`. `list` emits summaries, while `read`
+and `show` emit full records. Default listing includes non-terminal todos,
+excludes scheduled blocked records until their review time, and sorts by
+`sort_order` then ID. `--status` may be repeated to select multiple statuses.
+`--due-by` includes scheduled records due by that RFC 3339 timestamp and
+defaults to now. The non-listing subcommands are parsed but return `not
+implemented yet`.
 
 `init` is the only command that creates a missing database. Every other command
 fails with `state-store-uninitialized` when the database is absent.
