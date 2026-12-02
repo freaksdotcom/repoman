@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
-use repository_state::{diag, todo};
+use repository_state::{context, diag, todo};
 
 /// Repository-scoped state for agents and developers.
 #[derive(Debug, Parser)]
@@ -31,8 +31,16 @@ struct Cli {
 enum Command {
     /// Diagnose CLI configuration, paths, and repository resolution.
     Diag,
+    /// List or inspect context topics for the selected repository.
+    Context(ContextArgs),
     /// List or inspect todos for the selected repository.
     Todo(TodoArgs),
+}
+
+#[derive(Debug, Args)]
+struct ContextArgs {
+    #[command(subcommand)]
+    command: context::ContextCommand,
 }
 
 #[derive(Debug, Args)]
@@ -51,6 +59,9 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
     match cli.command {
         Command::Diag => diag::run(cli.repo, cli.db, cli.json),
+        Command::Context(args) => {
+            context::run(cli.repo, cli.db, cli.json, cli.all_repos, args.command)
+        }
         Command::Todo(args) => todo::run(cli.repo, cli.db, cli.json, cli.all_repos, args.command),
     }
 }
