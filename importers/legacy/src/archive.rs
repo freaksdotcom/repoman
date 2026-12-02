@@ -166,7 +166,7 @@ impl ImportedArchive {
     pub fn live_link_count(&self) -> usize {
         self.links
             .iter()
-            .filter(|record| record.current && record.record.meta.status.is_live())
+            .filter(|record| record.current && record.record.meta().status().is_live())
             .count()
     }
 
@@ -177,7 +177,7 @@ impl ImportedArchive {
             .map(|record| {
                 (
                     record.repository_key.as_str(),
-                    record.record.meta.id.as_str(),
+                    record.record.meta.id().as_str(),
                 )
             })
             .collect::<HashSet<_>>()
@@ -191,7 +191,7 @@ impl ImportedArchive {
             .map(|record| {
                 (
                     record.repository_key.as_str(),
-                    record.record.meta.id.as_str(),
+                    record.record.meta.id().as_str(),
                 )
             })
             .collect::<HashSet<_>>()
@@ -205,7 +205,7 @@ impl ImportedArchive {
             .map(|record| {
                 (
                     record.repository_key.as_str(),
-                    record.record.meta.id.as_str(),
+                    record.record.meta.id().as_str(),
                 )
             })
             .collect::<HashSet<_>>()
@@ -318,8 +318,8 @@ impl LinkHistory {
                     state.link_type,
                     state.first_seen,
                 );
-                link.meta.set_revision(revision);
-                link.meta.updated_at = occurred_at;
+                link.set_revision(revision);
+                link.touch(occurred_at);
                 (original, link)
             };
             self.push_link(&key.repository_key, original, link);
@@ -344,9 +344,9 @@ impl LinkHistory {
                     state.link_type,
                     state.first_seen,
                 );
-                link.meta.set_revision(revision);
-                link.meta.status = Status::terminal(occurred_at, TerminalReason::Removed);
-                link.meta.updated_at = occurred_at;
+                link.set_revision(revision);
+                link.set_status(Status::terminal(occurred_at, TerminalReason::Removed));
+                link.touch(occurred_at);
                 (original, link)
             };
             self.push_link(&key.repository_key, original, link);
@@ -383,10 +383,10 @@ impl LinkHistory {
                 })
                 .then_with(|| {
                     left.record
-                        .meta
-                        .revision
+                        .meta()
+                        .revision()
                         .get()
-                        .cmp(&right.record.meta.revision.get())
+                        .cmp(&right.record.meta().revision().get())
                 })
         });
         snapshots
@@ -821,11 +821,11 @@ mod tests {
         let archive = read_connection(&connection, "test".to_owned(), all_options()).unwrap();
         assert_eq!(archive.todos.len(), 1);
         let todo = &archive.todos[0].record;
-        assert_eq!(todo.meta.id.as_str(), "t1");
-        assert_eq!(todo.meta.title, "Title");
+        assert_eq!(todo.meta.id().as_str(), "t1");
+        assert_eq!(todo.meta.title(), "Title");
         assert_eq!(todo.description(), "Details");
-        assert_eq!(todo.meta.status, Status::Open);
-        assert_eq!(todo.meta.revision.get(), 1);
+        assert_eq!(todo.meta.status(), &Status::Open);
+        assert_eq!(todo.meta.revision().get(), 1);
         assert_eq!(todo.tags(), ["a"]);
         assert_eq!(archive.changes.len(), 1);
         let change = &archive.changes[0];
@@ -901,27 +901,27 @@ mod tests {
         let archive = read_connection(&connection, "test".to_owned(), all_options()).unwrap();
         assert_eq!(archive.contexts.len(), 1);
         let context = &archive.contexts[0].record;
-        assert_eq!(context.meta.title, "Topic");
+        assert_eq!(context.meta.title(), "Topic");
         assert_eq!(context.description(), "First paragraph.");
         assert_eq!(context.sections().len(), 1);
         assert_eq!(context.sections()[0].children().len(), 1);
 
         assert_eq!(archive.plans.len(), 1);
         let plan = &archive.plans[0].record;
-        assert_eq!(plan.meta.title, "Plan");
+        assert_eq!(plan.meta.title(), "Plan");
         assert_eq!(plan.description(), "Ship it");
         assert_eq!(plan.steps().len(), 1);
         let step = &plan.steps()[0];
-        assert_eq!(step.meta.id, StepId::new("s1"));
-        assert_eq!(step.meta.title, "Do the thing");
+        assert_eq!(step.meta.id(), &StepId::new("s1"));
+        assert_eq!(step.meta.title(), "Do the thing");
         assert_eq!(step.description(), "Do the thing");
-        assert!(step.meta.status.is_completed());
+        assert!(step.meta.status().is_completed());
 
         assert_eq!(archive.links.len(), 1);
         assert!(archive.links[0].current);
         let link = &archive.links[0].record;
-        assert_eq!(link.meta.status, Status::Active);
-        assert_eq!(link.meta.revision, Revision::FIRST);
+        assert_eq!(link.meta().status(), &Status::Active);
+        assert_eq!(link.meta().revision(), Revision::FIRST);
         assert_eq!(link.source().domain, LinkDomain::Plan);
         assert_eq!(link.target().domain, LinkDomain::Context);
         assert_eq!(archive.link_record_count(), 1);
@@ -931,7 +931,7 @@ mod tests {
                 .links
                 .iter()
                 .filter(|record| record.repository_key == "repo1")
-                .filter(|record| record.current && record.record.meta.status.is_live())
+                .filter(|record| record.current && record.record.meta().status().is_live())
                 .map(|record| record.record.clone()),
         );
         let plan_ref = RecordRef::new(LinkDomain::Plan, "p1");
@@ -1006,8 +1006,8 @@ mod tests {
             .with_timezone(&Utc);
         let live = &archive.links[0];
         assert!(!live.current);
-        assert_eq!(live.record.meta.status, Status::Active);
-        assert_eq!(live.record.meta.revision, Revision::FIRST);
+        assert_eq!(live.record.meta().status(), &Status::Active);
+        assert_eq!(live.record.meta().revision(), Revision::FIRST);
         assert_eq!(live.record.created_at(), at_0);
         assert_eq!(live.record.updated_at(), at_0);
         assert_eq!(live.record.terminal_at(), None);
@@ -1015,10 +1015,10 @@ mod tests {
         let removed = &archive.links[1];
         assert!(removed.current);
         assert_eq!(
-            removed.record.meta.status,
-            Status::terminal(at_1, TerminalReason::Removed)
+            removed.record.meta().status(),
+            &Status::terminal(at_1, TerminalReason::Removed)
         );
-        assert_eq!(removed.record.meta.revision.get(), 2);
+        assert_eq!(removed.record.meta().revision().get(), 2);
         assert_eq!(removed.record.created_at(), at_0);
         assert_eq!(removed.record.updated_at(), at_1);
         assert_eq!(removed.record.terminal_at(), Some(at_1));
@@ -1051,7 +1051,7 @@ mod tests {
         let id = TodoId::new("t1");
 
         let todo = archive.todo(&repo, &id).unwrap().expect("todo exists");
-        assert_eq!(todo.meta.title, "Title");
+        assert_eq!(todo.meta.title(), "Title");
 
         let todos = archive.todos(&repo, &RecordFilter::default()).unwrap();
         assert_eq!(todos.len(), 1);

@@ -5,27 +5,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Revision, Status, TerminalReason, TerminalState};
 
-/// Common metadata shared by todos, context topics, plans, plan steps, and links.
+/// Common metadata shared by todos, context topics, plans, plan steps, links, and
+/// free-form records.
 ///
 /// `id` is the record-specific identifier. Owning records flatten this struct
 /// into their serialized form, so `id`, `revision`, `title`, `status`, and the
-/// timestamps sit beside the record-specific fields.
+/// timestamps sit beside the record-specific fields. Fields are private so
+/// lifecycle and title invariants stay behind the accessors and mutators.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordMeta<Id> {
     /// Record identifier, stored in the domain-specific key column.
-    pub id: Id,
+    id: Id,
     /// Snapshot revision. Every record starts at revision 1.
-    pub revision: Revision,
+    revision: Revision,
     /// Human-readable record title.
-    pub title: String,
+    title: String,
     /// Current lifecycle status. Terminal status carries the terminal state.
-    pub status: Status,
+    status: Status,
     /// Set when the record is created and never changed.
-    pub created_at: DateTime<Utc>,
+    created_at: DateTime<Utc>,
     /// Set on every edit, including status changes and removal.
-    pub updated_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
     /// Set when the record first enters `active`.
-    pub started_at: Option<DateTime<Utc>>,
+    started_at: Option<DateTime<Utc>>,
 }
 
 impl<Id> RecordMeta<Id> {
@@ -47,8 +49,71 @@ impl<Id> RecordMeta<Id> {
         }
     }
 
+    /// Rebuilds metadata from a stored snapshot.
+    ///
+    /// Use [`Self::new`] and the mutators for normal construction. This
+    /// constructor exists for store hydration and import, where every field is
+    /// already known.
+    pub fn from_parts(
+        id: Id,
+        revision: Revision,
+        title: impl Into<String>,
+        status: Status,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+        started_at: Option<DateTime<Utc>>,
+    ) -> Self {
+        Self {
+            id,
+            revision,
+            title: title.into(),
+            status,
+            created_at,
+            updated_at,
+            started_at,
+        }
+    }
+
+    /// Returns the record identifier.
+    pub fn id(&self) -> &Id {
+        &self.id
+    }
+
+    /// Returns the snapshot revision.
+    pub fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    /// Returns the record title.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Returns the current lifecycle status.
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    /// Returns when the record was created.
+    pub fn created_at(&self) -> DateTime<Utc> {
+        self.created_at
+    }
+
+    /// Returns when the record was last edited.
+    pub fn updated_at(&self) -> DateTime<Utc> {
+        self.updated_at
+    }
+
+    /// Returns when work first started, if it ever did.
+    pub fn started_at(&self) -> Option<DateTime<Utc>> {
+        self.started_at
+    }
+
     /// Sets the title.
-    pub fn set_title(&mut self, title: impl Into<String>) {
+    ///
+    /// This is crate-private because a derived title, such as a link title,
+    /// must only change through the owning record's mutators.
+    pub(crate) fn set_title(&mut self, title: impl Into<String>) {
         self.title = title.into();
     }
 
@@ -133,15 +198,15 @@ impl<Id> RecordInfo for RecordMeta<Id> {
     type Id = Id;
 
     fn id(&self) -> &Self::Id {
-        &self.id
+        self.id()
     }
 
     fn title(&self) -> Cow<'_, str> {
-        Cow::Borrowed(&self.title)
+        Cow::Borrowed(self.title())
     }
 
     fn status(&self) -> &Status {
-        &self.status
+        self.status()
     }
 }
 
@@ -168,7 +233,7 @@ pub trait RecordRevision {
 
 impl<Id> RecordRevision for RecordMeta<Id> {
     fn revision(&self) -> Revision {
-        self.revision
+        self.revision()
     }
 }
 
@@ -221,19 +286,19 @@ impl<T: RecordInfo> RecordLifecycle for T {}
 
 impl<Id> RecordTimestamps for RecordMeta<Id> {
     fn created_at(&self) -> DateTime<Utc> {
-        self.created_at
+        self.created_at()
     }
 
     fn updated_at(&self) -> DateTime<Utc> {
-        self.updated_at
+        self.updated_at()
     }
 
     fn started_at(&self) -> Option<DateTime<Utc>> {
-        self.started_at
+        self.started_at()
     }
 
     fn terminal_at(&self) -> Option<DateTime<Utc>> {
-        self.status.terminal_at()
+        self.status().terminal_at()
     }
 }
 
@@ -243,29 +308,29 @@ macro_rules! impl_record_access {
             type Id = $id;
 
             fn id(&self) -> &Self::Id {
-                &self.meta.id
+                self.meta.id()
             }
 
             fn title(&self) -> ::std::borrow::Cow<'_, str> {
-                ::std::borrow::Cow::Borrowed(&self.meta.title)
+                ::std::borrow::Cow::Borrowed(self.meta.title())
             }
 
             fn status(&self) -> &$crate::Status {
-                &self.meta.status
+                self.meta.status()
             }
         }
 
         impl $crate::RecordTimestamps for $ty {
             fn created_at(&self) -> ::chrono::DateTime<::chrono::Utc> {
-                self.meta.created_at
+                self.meta.created_at()
             }
 
             fn updated_at(&self) -> ::chrono::DateTime<::chrono::Utc> {
-                self.meta.updated_at
+                self.meta.updated_at()
             }
 
             fn started_at(&self) -> Option<::chrono::DateTime<::chrono::Utc>> {
-                self.meta.started_at
+                self.meta.started_at()
             }
 
             fn terminal_at(&self) -> Option<::chrono::DateTime<::chrono::Utc>> {
@@ -291,13 +356,37 @@ mod tests {
         let meta = RecordMeta::new("id", "title", Status::Open, created);
         assert_eq!(*meta.id(), "id");
         assert_eq!(meta.revision(), Revision::FIRST);
-        assert_eq!(meta.title().as_ref(), "title");
+        assert_eq!(meta.title(), "title");
         assert_eq!(meta.status(), &Status::Open);
         assert!(meta.is_live());
         assert_eq!(meta.created_at(), created);
         assert_eq!(meta.updated_at(), created);
         assert_eq!(meta.started_at(), None);
         assert_eq!(meta.terminal_at(), None);
+    }
+
+    #[test]
+    fn from_parts_preserves_stored_snapshot_fields() {
+        let created = at(0);
+        let updated = at(5);
+        let revision = Revision::new(3).expect("valid revision");
+        let meta = RecordMeta::from_parts(
+            "id",
+            revision,
+            "title",
+            Status::Active,
+            created,
+            updated,
+            Some(created),
+        );
+
+        assert_eq!(*meta.id(), "id");
+        assert_eq!(meta.revision(), revision);
+        assert_eq!(meta.title(), "title");
+        assert_eq!(meta.status(), &Status::Active);
+        assert_eq!(meta.created_at(), created);
+        assert_eq!(meta.updated_at(), updated);
+        assert_eq!(meta.started_at(), Some(created));
     }
 
     #[test]
@@ -311,7 +400,7 @@ mod tests {
         meta.touch(later);
         meta.set_started_at(Some(later));
 
-        assert_eq!(meta.title().as_ref(), "new title");
+        assert_eq!(meta.title(), "new title");
         assert_eq!(meta.revision(), Revision::new(2).expect("valid revision"));
         assert_eq!(meta.status(), &Status::Active);
         assert_eq!(meta.updated_at(), later);

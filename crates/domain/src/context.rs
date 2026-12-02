@@ -154,7 +154,7 @@ impl ContextTopic {
 
     /// Sets the title.
     pub fn set_title(&mut self, title: impl Into<String>) {
-        self.meta.title = title.into();
+        self.meta.set_title(title);
     }
 
     /// Sets the status without validating the transition.
@@ -162,7 +162,7 @@ impl ContextTopic {
     /// The command layer checks [`Status::can_transition_to`] and updates the
     /// lifecycle timestamps.
     pub fn set_status(&mut self, status: Status) {
-        self.meta.status = status;
+        self.meta.set_status(status);
     }
 
     /// Sets the topic description.
@@ -234,7 +234,7 @@ impl_record_access!(ContextTopic, TopicId);
 
 impl RecordRevision for ContextTopic {
     fn revision(&self) -> Revision {
-        self.meta.revision
+        self.meta.revision()
     }
 }
 
@@ -275,15 +275,15 @@ mod tests {
     fn removed_topic_is_not_live() {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let topic = ContextTopic {
-            meta: RecordMeta {
-                id: TopicId::new("t1"),
-                revision: Revision::FIRST,
-                title: "title".to_owned(),
-                status: Status::terminal(at, TerminalReason::Removed),
-                created_at: at,
-                updated_at: at,
-                started_at: None,
-            },
+            meta: RecordMeta::from_parts(
+                TopicId::new("t1"),
+                Revision::FIRST,
+                "title",
+                Status::terminal(at, TerminalReason::Removed),
+                at,
+                at,
+                None,
+            ),
             description: String::new(),
             sections: Vec::new(),
             tags: Vec::new(),
@@ -325,10 +325,10 @@ mod tests {
     fn context_topic_new_creates_an_active_first_revision() {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let topic = ContextTopic::new(TopicId::new("t1"), "Title", "Summary", at);
-        assert_eq!(topic.meta.status, Status::Active);
-        assert_eq!(topic.meta.revision, Revision::FIRST);
-        assert_eq!(topic.meta.created_at, at);
-        assert_eq!(topic.meta.updated_at, at);
+        assert_eq!(topic.meta.status(), &Status::Active);
+        assert_eq!(topic.meta.revision(), Revision::FIRST);
+        assert_eq!(topic.meta.created_at(), at);
+        assert_eq!(topic.meta.updated_at(), at);
         assert_eq!(topic.description(), "Summary");
         assert!(topic.sections().is_empty());
         assert!(topic.tags().is_empty());
@@ -348,8 +348,8 @@ mod tests {
             "",
         )]);
 
-        assert_eq!(topic.meta.title, "New title");
-        assert_eq!(topic.meta.status, Status::Blocked(BlockedState::new()));
+        assert_eq!(topic.meta.title(), "New title");
+        assert_eq!(topic.meta.status(), &Status::Blocked(BlockedState::new()));
         assert_eq!(topic.description(), "New summary");
         assert_eq!(topic.tags(), ["ops"]);
         assert_eq!(topic.sections().len(), 1);

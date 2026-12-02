@@ -73,7 +73,7 @@ impl Todo {
 
     /// Sets the title.
     pub fn set_title(&mut self, title: impl Into<String>) {
-        self.meta.title = title.into();
+        self.meta.set_title(title);
     }
 
     /// Sets the status without validating the transition.
@@ -81,7 +81,7 @@ impl Todo {
     /// The command layer checks [`Status::can_transition_to`] and updates the
     /// lifecycle timestamps.
     pub fn set_status(&mut self, status: Status) {
-        self.meta.status = status;
+        self.meta.set_status(status);
     }
 
     /// Sets the free-form details.
@@ -114,7 +114,7 @@ impl_record_access!(Todo, TodoId);
 
 impl RecordRevision for Todo {
     fn revision(&self) -> Revision {
-        self.meta.revision
+        self.meta.revision()
     }
 }
 
@@ -142,15 +142,15 @@ mod tests {
     fn open_todo() -> Todo {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         Todo {
-            meta: RecordMeta {
-                id: TodoId::new("t1"),
-                revision: Revision::FIRST,
-                title: "title".to_owned(),
-                status: Status::Open,
-                created_at: at,
-                updated_at: at,
-                started_at: None,
-            },
+            meta: RecordMeta::from_parts(
+                TodoId::new("t1"),
+                Revision::FIRST,
+                "title",
+                Status::Open,
+                at,
+                at,
+                None,
+            ),
             description: String::new(),
             owner: None,
             sort_order: 0,
@@ -167,11 +167,11 @@ mod tests {
         assert!(todo.is_removed());
         assert!(!todo.is_live());
         assert_eq!(
-            todo.meta.status,
-            Status::terminal(at, TerminalReason::Removed)
+            todo.meta.status(),
+            &Status::terminal(at, TerminalReason::Removed)
         );
         assert_eq!(todo.meta.terminal_at(), Some(at));
-        assert_eq!(todo.meta.updated_at, at);
+        assert_eq!(todo.meta.updated_at(), at);
     }
 
     #[test]
@@ -186,9 +186,9 @@ mod tests {
     #[test]
     fn timestamps_are_accessible_through_the_trait() {
         let todo = open_todo();
-        assert_eq!(todo.created_at(), todo.meta.created_at);
-        assert_eq!(todo.updated_at(), todo.meta.updated_at);
-        assert_eq!(todo.started_at(), todo.meta.started_at);
+        assert_eq!(todo.created_at(), todo.meta.created_at());
+        assert_eq!(todo.updated_at(), todo.meta.updated_at());
+        assert_eq!(todo.started_at(), todo.meta.started_at());
         assert_eq!(todo.terminal_at(), todo.meta.terminal_at());
     }
 
@@ -216,10 +216,10 @@ mod tests {
     fn new_creates_an_open_first_revision() {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let todo = Todo::new(TodoId::new("t1"), "title", at);
-        assert_eq!(todo.meta.status, Status::Open);
-        assert_eq!(todo.meta.revision, Revision::FIRST);
-        assert_eq!(todo.meta.created_at, at);
-        assert_eq!(todo.meta.updated_at, at);
+        assert_eq!(todo.meta.status(), &Status::Open);
+        assert_eq!(todo.meta.revision(), Revision::FIRST);
+        assert_eq!(todo.meta.created_at(), at);
+        assert_eq!(todo.meta.updated_at(), at);
         assert_eq!(todo.description(), "");
         assert_eq!(todo.owner(), None);
         assert_eq!(todo.sort_order(), 0);
@@ -245,8 +245,8 @@ mod tests {
         todo.set_verification(Some("tests pass".to_owned()));
         todo.set_tags(vec!["ops".to_owned()]);
 
-        assert_eq!(todo.meta.title, "new title");
-        assert_eq!(todo.meta.status, Status::Active);
+        assert_eq!(todo.meta.title(), "new title");
+        assert_eq!(todo.meta.status(), &Status::Active);
         assert_eq!(todo.description(), "updated details");
         assert_eq!(todo.owner(), Some("alice@example.com"));
         assert_eq!(RecordOwner::owner(&todo), Some("alice@example.com"));

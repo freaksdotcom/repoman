@@ -553,6 +553,13 @@ three timestamp fields plus `terminal_at()`. `title()` returns `Cow<'_, str>`.
 `RecordMeta` implements it, and plan steps carry their plan's revision in
 metadata but do not implement the trait.
 
+`RecordMeta` fields are private. Reads use the accessor traits and methods, and
+mutations go through metadata methods. Title mutation is crate-private, so a
+derived title cannot be overwritten through `RecordMeta`. `Link` exposes its
+metadata read-only and allows lifecycle changes through link mutators; its
+endpoint setters are the only way to change the derived title. Store hydration
+rebuilds stored metadata through `RecordMeta::from_parts`.
+
 `RecordTags` exposes tags for todos, context topics, plans, and free-form
 records. Plan steps and links do not carry tags and do not implement it.
 

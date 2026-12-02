@@ -52,12 +52,12 @@ impl FreeformRecord {
 
     /// Sets the title.
     pub fn set_title(&mut self, title: impl Into<String>) {
-        self.meta.title = title.into();
+        self.meta.set_title(title);
     }
 
     /// Sets the status without validating the transition.
     pub fn set_status(&mut self, status: Status) {
-        self.meta.status = status;
+        self.meta.set_status(status);
     }
 
     /// Replaces the tags.
@@ -80,7 +80,7 @@ impl_record_access!(FreeformRecord, FreeformRecordId);
 
 impl RecordRevision for FreeformRecord {
     fn revision(&self) -> Revision {
-        self.meta.revision
+        self.meta.revision()
     }
 }
 
@@ -120,8 +120,8 @@ mod tests {
     #[test]
     fn new_creates_an_open_first_revision() {
         let record = record();
-        assert_eq!(record.meta.status, Status::Open);
-        assert_eq!(record.meta.revision, Revision::FIRST);
+        assert_eq!(record.meta.status(), &Status::Open);
+        assert_eq!(record.meta.revision(), Revision::FIRST);
         assert_eq!(record.body(), &serde_json::json!({"answer": 42}));
         assert!(record.tags().is_empty());
         assert_eq!(record.owner(), None);
@@ -152,8 +152,8 @@ mod tests {
         record.set_owner(Some("alice@example.com".to_owned()));
 
         assert_eq!(record.body(), &serde_json::json!({"answer": 43}));
-        assert_eq!(record.meta.title, "Renamed");
-        assert_eq!(record.meta.status, Status::Active);
+        assert_eq!(record.meta.title(), "Renamed");
+        assert_eq!(record.meta.status(), &Status::Active);
         assert_eq!(record.tags(), ["ops"]);
         assert_eq!(record.owner(), Some("alice@example.com"));
         assert_eq!(RecordOwner::owner(&record), Some("alice@example.com"));

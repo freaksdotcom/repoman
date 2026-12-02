@@ -181,13 +181,13 @@ impl fmt::Display for LinkId {
 /// One full revision of a link between two records.
 ///
 /// The metadata title is derived from `source`, `target`, and `link_type`.
-/// Use the endpoint setters rather than editing `meta.title` directly so the
+/// The endpoint setters refresh it, and metadata is exposed read-only so the
 /// stored title stays consistent with those fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     /// Shared identity, revision, title, status, and timestamps.
     #[serde(flatten)]
-    pub meta: RecordMeta<LinkId>,
+    meta: RecordMeta<LinkId>,
     /// Source endpoint of the relationship.
     source: RecordRef,
     /// Target endpoint of the relationship.
@@ -219,7 +219,7 @@ impl Link {
     ) -> Self {
         let title = link_title(&source, &target, link_type);
         let mut meta = RecordMeta::new(link_id, title, Status::Active, created_at);
-        meta.started_at = Some(created_at);
+        meta.set_started_at(Some(created_at));
         Self {
             meta,
             source,
@@ -230,7 +230,15 @@ impl Link {
 
     /// Returns the deterministic link identifier.
     pub fn link_id(&self) -> &LinkId {
-        &self.meta.id
+        self.meta.id()
+    }
+
+    /// Returns the shared metadata.
+    ///
+    /// The metadata is read-only here because the title is derived from the
+    /// endpoints and link type. Lifecycle changes use the mutators below.
+    pub fn meta(&self) -> &RecordMeta<LinkId> {
+        &self.meta
     }
 
     /// Returns the source endpoint.
@@ -266,8 +274,29 @@ impl Link {
         self.refresh_title();
     }
 
+    /// Sets the snapshot revision.
+    pub fn set_revision(&mut self, revision: Revision) {
+        self.meta.set_revision(revision);
+    }
+
+    /// Sets the status without validating the transition.
+    pub fn set_status(&mut self, status: Status) {
+        self.meta.set_status(status);
+    }
+
+    /// Marks the link as edited at `at`.
+    pub fn touch(&mut self, at: DateTime<Utc>) {
+        self.meta.touch(at);
+    }
+
+    /// Sets the start time.
+    pub fn set_started_at(&mut self, at: Option<DateTime<Utc>>) {
+        self.meta.set_started_at(at);
+    }
+
     fn refresh_title(&mut self) {
-        self.meta.title = link_title(&self.source, &self.target, self.link_type);
+        self.meta
+            .set_title(link_title(&self.source, &self.target, self.link_type));
     }
 }
 
@@ -286,7 +315,7 @@ impl_record_access!(Link, LinkId);
 
 impl RecordRevision for Link {
     fn revision(&self) -> Revision {
-        self.meta.revision
+        self.meta.revision()
     }
 }
 

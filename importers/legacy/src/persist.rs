@@ -182,7 +182,7 @@ mod tests {
             .todo(&RepositoryKey::new("repo1"), &TodoId::new("t1"))
             .expect("read succeeds")
             .expect("todo exists");
-        assert_eq!(stored.meta.title, "Title");
+        assert_eq!(stored.meta.title(), "Title");
         assert_eq!(
             store
                 .links_from(

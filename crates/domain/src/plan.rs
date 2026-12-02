@@ -78,12 +78,12 @@ impl PlanStep {
 
     /// Sets the title.
     pub fn set_title(&mut self, title: impl Into<String>) {
-        self.meta.title = title.into();
+        self.meta.set_title(title);
     }
 
     /// Sets the status without validating the transition.
     pub fn set_status(&mut self, status: Status) {
-        self.meta.status = status;
+        self.meta.set_status(status);
     }
 
     /// Sets the step instructions.
@@ -180,12 +180,12 @@ impl Plan {
 
     /// Returns the step with `id`, if present.
     pub fn step(&self, id: &StepId) -> Option<&PlanStep> {
-        self.steps.iter().find(|step| &step.meta.id == id)
+        self.steps.iter().find(|step| step.meta.id() == id)
     }
 
     /// Returns a mutable step with `id`, if present.
     pub fn step_mut(&mut self, id: &StepId) -> Option<&mut PlanStep> {
-        self.steps.iter_mut().find(|step| &step.meta.id == id)
+        self.steps.iter_mut().find(|step| step.meta.id() == id)
     }
 
     /// Returns the cancellation reason.
@@ -200,7 +200,7 @@ impl Plan {
 
     /// Sets the title.
     pub fn set_title(&mut self, title: impl Into<String>) {
-        self.meta.title = title.into();
+        self.meta.set_title(title);
     }
 
     /// Sets the status without validating the transition.
@@ -208,7 +208,7 @@ impl Plan {
     /// The command layer checks [`Status::can_transition_to`] and updates the
     /// lifecycle timestamps.
     pub fn set_status(&mut self, status: Status) {
-        self.meta.status = status;
+        self.meta.set_status(status);
     }
 
     /// Sets the intended outcome.
@@ -234,19 +234,19 @@ impl Plan {
 
     /// Appends a step.
     pub fn add_step(&mut self, mut step: PlanStep) {
-        step.meta.revision = self.meta.revision;
+        step.meta.set_revision(self.meta.revision());
         self.steps.push(step);
     }
 
     /// Sets the snapshot revision and applies it to every step.
     pub fn set_revision(&mut self, revision: Revision) {
-        self.meta.revision = revision;
+        self.meta.set_revision(revision);
         self.sync_step_revisions();
     }
 
     /// Removes and returns the step with `id`, if present.
     pub fn remove_step(&mut self, id: &StepId) -> Option<PlanStep> {
-        let index = self.steps.iter().position(|step| &step.meta.id == id)?;
+        let index = self.steps.iter().position(|step| step.meta.id() == id)?;
         Some(self.steps.remove(index))
     }
 
@@ -266,9 +266,9 @@ impl Plan {
     }
 
     fn sync_step_revisions(&mut self) {
-        let revision = self.meta.revision;
+        let revision = self.meta.revision();
         for step in &mut self.steps {
-            step.meta.revision = revision;
+            step.meta.set_revision(revision);
         }
     }
 }
@@ -280,8 +280,8 @@ impl Plan {
     pub fn can_complete(&self) -> bool {
         self.steps
             .iter()
-            .filter(|step| !step.meta.status.is_removed())
-            .all(|step| step.meta.status.is_completed())
+            .filter(|step| !step.meta.status().is_removed())
+            .all(|step| step.meta.status().is_completed())
     }
 }
 
@@ -289,7 +289,7 @@ impl_record_access!(Plan, PlanId);
 
 impl RecordRevision for Plan {
     fn revision(&self) -> Revision {
-        self.meta.revision
+        self.meta.revision()
     }
 }
 
@@ -315,15 +315,15 @@ mod tests {
     fn plan_step_carries_description_and_meta() {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let step = PlanStep {
-            meta: RecordMeta {
-                id: StepId::new("s1"),
-                revision: Revision::FIRST,
-                title: "Short title".to_owned(),
-                status: Status::Open,
-                created_at: at,
-                updated_at: at,
-                started_at: None,
-            },
+            meta: RecordMeta::from_parts(
+                StepId::new("s1"),
+                Revision::FIRST,
+                "Short title",
+                Status::Open,
+                at,
+                at,
+                None,
+            ),
             description: "Detailed instructions.".to_owned(),
             verification: None,
         };
@@ -340,9 +340,9 @@ mod tests {
     fn plan_step_new_creates_a_draft() {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let step = PlanStep::new(StepId::new("s1"), "Step", "Do the thing", at);
-        assert_eq!(step.meta.status, Status::Draft);
-        assert_eq!(step.meta.created_at, at);
-        assert_eq!(step.meta.updated_at, at);
+        assert_eq!(step.meta.status(), &Status::Draft);
+        assert_eq!(step.meta.created_at(), at);
+        assert_eq!(step.meta.updated_at(), at);
         assert_eq!(step.description(), "Do the thing");
         assert_eq!(step.verification(), None);
     }
@@ -351,10 +351,10 @@ mod tests {
     fn plan_new_creates_a_draft_with_no_steps() {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let plan = Plan::new(PlanId::new("p1"), "Plan", "Ship it", at);
-        assert_eq!(plan.meta.status, Status::Draft);
-        assert_eq!(plan.meta.revision, Revision::FIRST);
-        assert_eq!(plan.meta.created_at, at);
-        assert_eq!(plan.meta.updated_at, at);
+        assert_eq!(plan.meta.status(), &Status::Draft);
+        assert_eq!(plan.meta.revision(), Revision::FIRST);
+        assert_eq!(plan.meta.created_at(), at);
+        assert_eq!(plan.meta.updated_at(), at);
         assert_eq!(plan.description(), "Ship it");
         assert_eq!(plan.mode(), PlanMode::Explicit);
         assert!(plan.steps().is_empty());
@@ -379,24 +379,24 @@ mod tests {
         let step = PlanStep::new(StepId::new("s1"), "Step", "Do it", at);
         plan.add_step(step);
         assert_eq!(plan.steps().len(), 1);
-        assert_eq!(plan.steps()[0].meta.revision, plan.meta.revision);
+        assert_eq!(plan.steps()[0].meta.revision(), plan.meta.revision());
         let next = Revision::new(2).expect("valid revision");
         plan.set_revision(next);
-        assert_eq!(plan.steps()[0].meta.revision, next);
+        assert_eq!(plan.steps()[0].meta.revision(), next);
         assert!(plan.step(&StepId::new("s1")).is_some());
         plan.step_mut(&StepId::new("s1"))
             .unwrap()
             .set_status(Status::Active);
         assert_eq!(
-            plan.step(&StepId::new("s1")).unwrap().meta.status,
-            Status::Active
+            plan.step(&StepId::new("s1")).unwrap().meta.status(),
+            &Status::Active
         );
         let removed = plan.remove_step(&StepId::new("s1")).unwrap();
-        assert_eq!(removed.meta.id, StepId::new("s1"));
+        assert_eq!(removed.meta.id(), &StepId::new("s1"));
         assert!(plan.steps().is_empty());
 
-        assert_eq!(plan.meta.title, "New title");
-        assert_eq!(plan.meta.status, Status::Active);
+        assert_eq!(plan.meta.title(), "New title");
+        assert_eq!(plan.meta.status(), &Status::Active);
         assert_eq!(plan.description(), "New description");
         assert_eq!(plan.owner(), Some("alice@example.com"));
         assert_eq!(RecordOwner::owner(&plan), Some("alice@example.com"));
