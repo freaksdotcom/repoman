@@ -1,7 +1,9 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{RecordMeta, RecordRevision, RecordTags, Revision, SectionId, Status, Tags, TopicId};
+use crate::{
+    RecordMeta, RecordRevision, RecordTags, Revision, SectionId, Status, TagError, Tags, TopicId,
+};
 use crate::{impl_record_access, impl_record_meta_mutators};
 
 /// One section of a context topic.
@@ -205,7 +207,7 @@ impl ContextTopic {
     }
 
     /// Adds a tag and returns true when it was not already present.
-    pub fn add_tag(&mut self, tag: impl Into<String>) -> bool {
+    pub fn add_tag(&mut self, tag: impl Into<String>) -> Result<bool, TagError> {
         self.tags.add(tag)
     }
 
@@ -357,7 +359,7 @@ mod tests {
         topic.set_title("New title");
         topic.set_status(Status::Blocked(BlockedState::new()));
         topic.set_description("New summary");
-        topic.set_tags(Tags::from(vec!["ops".to_owned()]));
+        topic.set_tags(Tags::try_from(vec!["ops".to_owned()]).unwrap());
         topic.set_sections(vec![ContextSection::new(
             SectionId::new("s1"),
             "Heading",

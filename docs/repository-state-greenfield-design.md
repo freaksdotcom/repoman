@@ -564,7 +564,10 @@ change the derived link title. Store hydration rebuilds stored metadata through
 `RecordTags` exposes tags for todos, context topics, plans, and free-form
 records as a `Tags` newtype over `BTreeSet<String>`, so tags are unique and
 ordered. Records expose `add_tag` and `remove_tag`, and `set_tags` replaces the
-whole set. Plan steps and links do not carry tags and do not implement it.
+whole set. `Tags::add` normalizes tags to lowercase, replaces whitespace and
+underscores with hyphens, and rejects invalid values. `TryFrom<Vec<String>>` and
+`TryFrom<BTreeSet<String>>` apply the same normalization. Plan steps and links
+do not carry tags and do not implement it.
 
 `RecordOwner` exposes the assigned owner for todos, plans, and free-form records.
 Plan steps, links, and context topics do not carry an owner and do not implement

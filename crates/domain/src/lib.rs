@@ -37,5 +37,5 @@ pub use meta::{
 pub use plan::{Plan, PlanMode, PlanStep};
 pub use repository::Repository;
 pub use status::{BlockReason, BlockedState, Status, TerminalReason, TerminalState};
-pub use tags::Tags;
+pub use tags::{TagError, Tags};
 pub use todo::Todo;

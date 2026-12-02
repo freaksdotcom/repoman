@@ -1,6 +1,5 @@
 //! `repository-state todo` command.
 
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -284,7 +283,11 @@ fn create_todo(
     let now = Utc::now();
     let mut todo = Todo::new(TodoId::new(&id), title, now);
     todo.set_description(args.description.trim());
-    todo.set_tags(normalize_tags(args.tags)?);
+    let mut tags = Tags::default();
+    for tag in args.tags {
+        tags.add(tag)?;
+    }
+    todo.set_tags(tags);
     todo.set_sort_order(order);
     if let Some(owner) = owner {
         todo.set_owner(Some(owner));
@@ -331,35 +334,6 @@ fn slugify(title: &str) -> anyhow::Result<String> {
     }
     validate_id(&slug, "task ID")?;
     Ok(slug)
-}
-
-fn normalize_tags(values: Vec<String>) -> anyhow::Result<Tags> {
-    let mut tags = BTreeSet::new();
-    for value in values {
-        tags.insert(normalize_tag(&value)?);
-    }
-    Ok(Tags::from(tags))
-}
-
-fn normalize_tag(value: &str) -> anyhow::Result<String> {
-    let mut normalized = String::new();
-    let mut pending_dash = false;
-    for character in value.trim().chars().flat_map(char::to_lowercase) {
-        if character.is_ascii_lowercase() || character.is_ascii_digit() {
-            if pending_dash && !normalized.is_empty() {
-                normalized.push('-');
-            }
-            pending_dash = false;
-            normalized.push(character);
-        } else if character.is_whitespace() || character == '_' || character == '-' {
-            pending_dash = true;
-        } else {
-            bail!("tag must normalize to lowercase letters, digits, or internal hyphens");
-        }
-    }
-    let normalized = normalized.trim_matches('-').to_string();
-    validate_id(&normalized, "tag")?;
-    Ok(normalized)
 }
 
 fn validate_id(value: &str, label: &str) -> anyhow::Result<()> {
@@ -856,12 +830,6 @@ mod tests {
     fn slugify_normalizes_title() {
         assert_eq!(slugify("Fix the bug!").unwrap(), "fix-the-bug");
         assert!(slugify("!!!").is_err());
-    }
-
-    #[test]
-    fn normalize_tag_lowercases_and_replaces_separators() {
-        assert_eq!(normalize_tag("Backend_Ops").unwrap(), "backend-ops");
-        assert!(normalize_tag("bad/tag").is_err());
     }
 
     #[test]

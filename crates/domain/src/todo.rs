@@ -1,7 +1,9 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, Tags, TodoId};
+use crate::{
+    RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, TagError, Tags, TodoId,
+};
 use crate::{impl_record_access, impl_record_meta_mutators};
 
 /// One full revision of a todo record.
@@ -123,7 +125,7 @@ impl Todo {
     }
 
     /// Adds a tag and returns true when it was not already present.
-    pub fn add_tag(&mut self, tag: impl Into<String>) -> bool {
+    pub fn add_tag(&mut self, tag: impl Into<String>) -> Result<bool, TagError> {
         self.tags.add(tag)
     }
 
@@ -179,7 +181,7 @@ mod tests {
             owner: None,
             sort_order: 0,
             verification: None,
-            tags: Tags::from(vec!["backend".to_owned()]),
+            tags: Tags::try_from(vec!["backend".to_owned()]).unwrap(),
         }
     }
 
@@ -243,8 +245,8 @@ mod tests {
     fn add_and_remove_tag_update_the_set() {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let mut todo = Todo::new(TodoId::new("t1"), "title", at);
-        assert!(todo.add_tag("ops".to_owned()));
-        assert!(!todo.add_tag("ops".to_owned()));
+        assert!(todo.add_tag("ops".to_owned()).unwrap());
+        assert!(!todo.add_tag("ops".to_owned()).unwrap());
         assert!(todo.remove_tag("ops"));
         assert!(!todo.remove_tag("ops"));
         assert!(todo.tags().is_empty());
@@ -281,7 +283,7 @@ mod tests {
         todo.set_owner(Some("alice@example.com".to_owned()));
         todo.set_sort_order(5);
         todo.set_verification(Some("tests pass".to_owned()));
-        todo.set_tags(Tags::from(vec!["ops".to_owned()]));
+        todo.set_tags(Tags::try_from(vec!["ops".to_owned()]).unwrap());
 
         assert_eq!(todo.meta.title(), "new title");
         assert_eq!(todo.meta.status(), &Status::Active);

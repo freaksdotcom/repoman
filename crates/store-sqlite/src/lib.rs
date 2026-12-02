@@ -1832,10 +1832,10 @@ mod tests {
         let repository = RepositoryKey::new("repo1");
 
         let mut first = Todo::new(TodoId::new("t1"), "Alpha", at(0));
-        first.set_tags(Tags::from(vec!["one".to_owned()]));
+        first.set_tags(Tags::try_from(vec!["one".to_owned()]).unwrap());
         store.save_todo(&repository, first, None).unwrap();
         let mut second = Todo::new(TodoId::new("t2"), "Beta", at(0));
-        second.set_tags(Tags::from(vec!["two".to_owned()]));
+        second.set_tags(Tags::try_from(vec!["two".to_owned()]).unwrap());
         second.set_owner(Some("owner".to_owned()));
         store.save_todo(&repository, second, None).unwrap();
 

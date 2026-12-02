@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    FreeformRecordId, RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, Tags,
+    FreeformRecordId, RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status,
+    TagError, Tags,
 };
 use crate::{impl_record_access, impl_record_meta_mutators};
 
@@ -78,7 +79,7 @@ impl FreeformRecord {
     }
 
     /// Adds a tag and returns true when it was not already present.
-    pub fn add_tag(&mut self, tag: impl Into<String>) -> bool {
+    pub fn add_tag(&mut self, tag: impl Into<String>) -> Result<bool, TagError> {
         self.tags.add(tag)
     }
 
@@ -171,7 +172,7 @@ mod tests {
         record.set_body(serde_json::json!({"answer": 43}));
         record.set_title("Renamed");
         record.set_status(Status::Active);
-        record.set_tags(Tags::from(vec!["ops".to_owned()]));
+        record.set_tags(Tags::try_from(vec!["ops".to_owned()]).unwrap());
         record.set_owner(Some("alice@example.com".to_owned()));
 
         assert_eq!(record.body(), &serde_json::json!({"answer": 43}));

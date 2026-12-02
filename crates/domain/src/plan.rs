@@ -2,7 +2,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    PlanId, RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, StepId, Tags,
+    PlanId, RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, StepId,
+    TagError, Tags,
 };
 use crate::{impl_record_access, impl_record_meta_mutators};
 
@@ -281,7 +282,7 @@ impl Plan {
     }
 
     /// Adds a tag and returns true when it was not already present.
-    pub fn add_tag(&mut self, tag: impl Into<String>) -> bool {
+    pub fn add_tag(&mut self, tag: impl Into<String>) -> Result<bool, TagError> {
         self.tags.add(tag)
     }
 
@@ -400,7 +401,7 @@ mod tests {
         plan.set_owner(Some("alice@example.com".to_owned()));
         plan.set_cancellation_reason(Some("cancelled".to_owned()));
         plan.set_verification(Some("verified".to_owned()));
-        plan.set_tags(Tags::from(vec!["release".to_owned()]));
+        plan.set_tags(Tags::try_from(vec!["release".to_owned()]).unwrap());
 
         let step = PlanStep::new(StepId::new("s1"), "Step", "Do it", at);
         plan.add_step(step);
