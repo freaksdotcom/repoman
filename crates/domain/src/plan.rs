@@ -2,7 +2,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::impl_record_access;
-use crate::{PlanId, RecordMeta, RecordRevision, RecordTags, Revision, Status, StepId};
+use crate::{
+    PlanId, RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, StepId,
+};
 
 /// How a plan's steps are managed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -297,10 +299,16 @@ impl RecordTags for Plan {
     }
 }
 
+impl RecordOwner for Plan {
+    fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{RecordInfo, RecordTags};
+    use crate::{RecordInfo, RecordOwner, RecordTags};
     use chrono::{DateTime, Utc};
 
     #[test]
@@ -391,6 +399,7 @@ mod tests {
         assert_eq!(plan.meta.status, Status::Active);
         assert_eq!(plan.description(), "New description");
         assert_eq!(plan.owner(), Some("alice@example.com"));
+        assert_eq!(RecordOwner::owner(&plan), Some("alice@example.com"));
         assert_eq!(plan.cancellation_reason(), Some("cancelled"));
         assert_eq!(plan.verification(), Some("verified"));
         assert_eq!(plan.tags(), ["release"]);

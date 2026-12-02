@@ -180,6 +180,15 @@ pub trait RecordTags {
     fn tags(&self) -> &[String];
 }
 
+/// Owner accessor for records that can be assigned an owner.
+///
+/// Links, plan steps, and context topics do not carry an owner and do not
+/// implement this trait.
+pub trait RecordOwner {
+    /// Returns the stored owner text, if assigned.
+    fn owner(&self) -> Option<&str>;
+}
+
 /// Lifecycle predicates shared by item records.
 pub trait RecordLifecycle: RecordInfo {
     /// Returns true when the record is not terminal.

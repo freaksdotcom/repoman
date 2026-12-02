@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::impl_record_access;
-use crate::{FreeformRecordId, RecordMeta, RecordRevision, RecordTags, Revision, Status};
+use crate::{
+    FreeformRecordId, RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status,
+};
 
 /// One full revision of a free-form record.
 ///
@@ -18,6 +20,8 @@ pub struct FreeformRecord {
     pub body: Value,
     /// Labels used for filtering and grouping.
     pub tags: Vec<String>,
+    /// Stored owner text, if assigned.
+    pub owner: Option<String>,
 }
 
 impl FreeformRecord {
@@ -32,6 +36,7 @@ impl FreeformRecord {
             meta: RecordMeta::new(id, title, Status::Open, created_at),
             body,
             tags: Vec::new(),
+            owner: None,
         }
     }
 
@@ -59,6 +64,16 @@ impl FreeformRecord {
     pub fn set_tags(&mut self, tags: Vec<String>) {
         self.tags = tags;
     }
+
+    /// Returns the stored owner text.
+    pub fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+
+    /// Sets the stored owner text.
+    pub fn set_owner(&mut self, owner: Option<String>) {
+        self.owner = owner;
+    }
 }
 
 impl_record_access!(FreeformRecord, FreeformRecordId);
@@ -75,10 +90,18 @@ impl RecordTags for FreeformRecord {
     }
 }
 
+impl RecordOwner for FreeformRecord {
+    fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{RecordInfo, RecordLifecycle, RecordRevision, RecordTags, RecordTimestamps};
+    use crate::{
+        RecordInfo, RecordLifecycle, RecordOwner, RecordRevision, RecordTags, RecordTimestamps,
+    };
     use chrono::{DateTime, Utc};
 
     fn at(seconds: i64) -> DateTime<Utc> {
@@ -101,6 +124,7 @@ mod tests {
         assert_eq!(record.meta.revision, Revision::FIRST);
         assert_eq!(record.body(), &serde_json::json!({"answer": 42}));
         assert!(record.tags().is_empty());
+        assert_eq!(record.owner(), None);
     }
 
     #[test]
@@ -114,6 +138,7 @@ mod tests {
         assert_eq!(record.started_at(), None);
         assert_eq!(record.terminal_at(), None);
         assert_eq!(record.revision(), Revision::FIRST);
+        assert_eq!(RecordOwner::owner(&record), None);
         assert!(record.is_live());
     }
 
@@ -124,11 +149,14 @@ mod tests {
         record.set_title("Renamed");
         record.set_status(Status::Active);
         record.set_tags(vec!["ops".to_owned()]);
+        record.set_owner(Some("alice@example.com".to_owned()));
 
         assert_eq!(record.body(), &serde_json::json!({"answer": 43}));
         assert_eq!(record.meta.title, "Renamed");
         assert_eq!(record.meta.status, Status::Active);
         assert_eq!(record.tags(), ["ops"]);
+        assert_eq!(record.owner(), Some("alice@example.com"));
+        assert_eq!(RecordOwner::owner(&record), Some("alice@example.com"));
     }
 
     #[test]

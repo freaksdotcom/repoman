@@ -29,7 +29,8 @@ pub use id::{
 pub use link::{Link, LinkDomain, LinkId, LinkIndex, LinkLookup, LinkType, RecordRef};
 pub(crate) use meta::impl_record_access;
 pub use meta::{
-    RecordInfo, RecordLifecycle, RecordMeta, RecordRevision, RecordTags, RecordTimestamps,
+    RecordInfo, RecordLifecycle, RecordMeta, RecordOwner, RecordRevision, RecordTags,
+    RecordTimestamps,
 };
 pub use plan::{Plan, PlanMode, PlanStep};
 pub use repository::Repository;

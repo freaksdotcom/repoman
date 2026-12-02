@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::impl_record_access;
-use crate::{RecordMeta, RecordRevision, RecordTags, Revision, Status, TodoId};
+use crate::{RecordMeta, RecordOwner, RecordRevision, RecordTags, Revision, Status, TodoId};
 
 /// One full revision of a todo record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,12 +124,18 @@ impl RecordTags for Todo {
     }
 }
 
+impl RecordOwner for Todo {
+    fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        RecordInfo, RecordLifecycle, RecordRevision, RecordTags, RecordTimestamps, Revision,
-        Status, TerminalReason, TodoId,
+        RecordInfo, RecordLifecycle, RecordOwner, RecordRevision, RecordTags, RecordTimestamps,
+        Revision, Status, TerminalReason, TodoId,
     };
     use chrono::{DateTime, Utc};
 
@@ -243,6 +249,7 @@ mod tests {
         assert_eq!(todo.meta.status, Status::Active);
         assert_eq!(todo.description(), "updated details");
         assert_eq!(todo.owner(), Some("alice@example.com"));
+        assert_eq!(RecordOwner::owner(&todo), Some("alice@example.com"));
         assert_eq!(todo.sort_order(), 5);
         assert_eq!(todo.verification(), Some("tests pass"));
         assert_eq!(todo.tags(), ["ops"]);

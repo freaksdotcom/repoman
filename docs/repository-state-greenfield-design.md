@@ -556,6 +556,10 @@ metadata but do not implement the trait.
 `RecordTags` exposes tags for todos, context topics, plans, and free-form
 records. Plan steps and links do not carry tags and do not implement it.
 
+`RecordOwner` exposes the assigned owner for todos, plans, and free-form records.
+Plan steps, links, and context topics do not carry an owner and do not implement
+it.
+
 `Status::Blocked` carries `BlockedState`, which combines an optional
 `BlockReason` with an optional review time. `BlockReason` is either free-form
 text or a `RecordRef` with an optional note. This lets any metadata-backed
@@ -566,9 +570,10 @@ link type and endpoints, so links use the shared metadata fields. Repositories a
 identity rows without a lifecycle status and keep their own shape.
 
 `FreeformRecord` stores an arbitrary JSON body for state that the typed records
-cannot express. It carries shared metadata and tags, and implements the same
-info, timestamp, revision, lifecycle, and tag accessors. The domain layer does
-not parse or validate the body. Callers own its schema and versioning.
+cannot express. It carries shared metadata, tags, and an optional owner, and
+implements the same info, timestamp, revision, lifecycle, tag, and owner
+accessors. The domain layer does not parse or validate the body. Callers own its
+schema and versioning.
 
 ## Store Interface
 

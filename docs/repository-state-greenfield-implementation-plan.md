@@ -153,8 +153,8 @@ snapshots that have no legacy event.
 - Model shared record fields, including the snapshot revision, with
   `RecordMeta<Id>`, and expose `id`, `title`, and `status` through `RecordInfo`,
   timestamps through `RecordTimestamps`, snapshot revision through
-  `RecordRevision`, tags through `RecordTags`, and lifecycle predicates through
-  `RecordLifecycle`.
+  `RecordRevision`, tags through `RecordTags`, owner through `RecordOwner`, and
+  lifecycle predicates through `RecordLifecycle`.
 - Implement current views for todos, context topics, plans, and links.
 - Implement tombstones, restore, `history show`, and `history prune`.
 - Implement request lookup before revision validation. A matching request hash
