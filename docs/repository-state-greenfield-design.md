@@ -727,7 +727,9 @@ repository-state history show|prune
 `diag` reports the executable, current directory, environment, VCS discovery
 paths, origin URL, whether the repository key came from the origin or the local
 path, the exact locator that was hashed, and the database path and file status.
-It does not create or modify the database.
+When the database exists, it also reports known repositories, current and stored
+record counts by type, current status counts, and the change-feed size. It does
+not create or modify the database.
 
 `init` is the only command that creates a missing database. Every other command
 fails with `state-store-uninitialized` when the database is absent.

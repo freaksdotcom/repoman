@@ -4,6 +4,7 @@
 //! Reads go through current views that select the highest revision. Saves append
 //! one snapshot and one `changes` row in a single transaction.
 
+pub mod diagnostics;
 pub mod vector;
 
 use std::collections::BTreeMap;

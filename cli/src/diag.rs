@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use repository_state_store_sqlite::diagnostics::{self, StatusCounts, StoreDiagnostics};
 use serde::Serialize;
 
 use crate::config;
@@ -28,6 +29,10 @@ pub struct DiagReport {
     pub repository: RepositoryDiagnostics,
     /// Database path and file status.
     pub database: DatabaseDiagnostics,
+    /// Native store record and repository summary.
+    pub store: Option<StoreDiagnostics>,
+    /// Why store diagnostics are unavailable.
+    pub store_error: Option<String>,
     /// Relevant environment variables.
     pub environment: EnvironmentDiagnostics,
 }
@@ -88,7 +93,18 @@ fn build_report(repo: Option<PathBuf>, db: Option<PathBuf>) -> anyhow::Result<Di
             Err(error) => DatabaseDiagnostics::from_path(None, Some(error.to_string())),
         },
     };
-    let status = if repository.repository_key.is_some() && database.path.is_some() {
+    let (store, store_error) = match database.path.as_deref() {
+        Some(path) if database.exists => match diagnostics::diagnose(path) {
+            Ok(store) => (Some(store), None),
+            Err(error) => (None, Some(error.to_string())),
+        },
+        Some(_) => (None, Some("database does not exist".to_owned())),
+        None => (None, Some("database path is unavailable".to_owned())),
+    };
+    let status = if repository.repository_key.is_some()
+        && database.path.is_some()
+        && (!database.exists || store.is_some())
+    {
         "ok"
     } else {
         "warnings"
@@ -101,6 +117,8 @@ fn build_report(repo: Option<PathBuf>, db: Option<PathBuf>) -> anyhow::Result<Di
         repo_start,
         repository,
         database,
+        store,
+        store_error,
         environment: EnvironmentDiagnostics {
             xdg_state_home: env::var_os("XDG_STATE_HOME").map(PathBuf::from),
             home: env::var_os("HOME").map(PathBuf::from),
@@ -326,7 +344,73 @@ fn human_report(report: &DiagReport) -> String {
         "database_shm_exists: {}",
         report.database.shm_exists
     );
+    if let Some(store) = &report.store {
+        let _ = writeln!(output, "known_repositories: {}", store.repositories.len());
+        for repository in &store.repositories {
+            let superseded_by = repository
+                .superseded_by
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "<none>".to_owned());
+            let _ = writeln!(
+                output,
+                "  repository: id={} key={} origin={} superseded_by={} created_at={} records(todos={}, plans={}, contexts={}, links={})",
+                repository.repository_id,
+                repository.repository_key,
+                repository.origin_url.as_deref().unwrap_or("<none>"),
+                superseded_by,
+                repository.created_at,
+                repository.current_records.todos,
+                repository.current_records.plans,
+                repository.current_records.contexts,
+                repository.current_records.links,
+            );
+        }
+        let _ = writeln!(
+            output,
+            "records_current: todos={} plans={} contexts={} links={}",
+            store.totals.current.todos,
+            store.totals.current.plans,
+            store.totals.current.contexts,
+            store.totals.current.links,
+        );
+        let _ = writeln!(
+            output,
+            "records_revisions: todos={} plans={} contexts={} links={}",
+            store.totals.revisions.todos,
+            store.totals.revisions.plans,
+            store.totals.revisions.contexts,
+            store.totals.revisions.links,
+        );
+        let _ = writeln!(output, "changes: {}", store.changes);
+        write_status_line(&mut output, "status_todos", &store.statuses.todos);
+        write_status_line(&mut output, "status_plans", &store.statuses.plans);
+        write_status_line(&mut output, "status_contexts", &store.statuses.contexts);
+        write_status_line(&mut output, "status_links", &store.statuses.links);
+    } else {
+        let _ = writeln!(
+            output,
+            "store_error: {}",
+            report.store_error.as_deref().unwrap_or("<unknown>")
+        );
+    }
     output
+}
+
+fn write_status_line(output: &mut String, label: &str, counts: &StatusCounts) {
+    let _ = writeln!(
+        output,
+        "{label}: draft={} open={} active={} blocked={} completed={} cancelled={} removed={} skipped={} other={} total={}",
+        counts.draft,
+        counts.open,
+        counts.active,
+        counts.blocked,
+        counts.completed,
+        counts.cancelled,
+        counts.removed,
+        counts.skipped,
+        counts.other,
+        counts.total,
+    );
 }
 
 fn display_path(path: Option<&Path>) -> String {
