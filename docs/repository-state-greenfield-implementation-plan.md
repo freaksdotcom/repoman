@@ -57,8 +57,8 @@ before the importer is implemented.
 - `context_topic_snapshots` gains `status` using the shared `Status` set.
 - `sections_json` objects nest `children` and carry `id`, `heading`, and
   `description`.
-- `plan_snapshots` adds `mode`, `owner`, `blocking_reason`,
-  `cancellation_reason`, and `verification`.
+- `plan_snapshots` adds `mode`, `owner`, `cancellation_reason`, and
+  `verification`. Block reasons and review times live in `Status::Blocked`.
 - All snapshot record types use `created_at`, `updated_at`, and `started_at`.
   Terminal events carry one terminal timestamp and a terminal reason in
   `Status::Terminal`. `cancelled_at` and `deleted_at` are removed.
@@ -335,8 +335,8 @@ snapshots that have no legacy event.
 | `tags` | `tags_json` | Preserve the normalized list |
 | `order` | `sort_order` | Exact integer |
 | `verification` | `verification` | Exact |
-| `blocking_reason` | `blocking_reason` | Exact |
-| `review_after` | `review_after` | v3; null for v1 and v2 |
+| `blocking_reason` | blocked reason text | When status is blocked |
+| `review_after` | blocked review time | v3; null for v1 and v2 |
 | `created_at` | `created_at` | Exact |
 | `updated_at` | `updated_at` | Exact |
 | `completed_at` | terminal `at` | Used when status is `done` |
@@ -385,7 +385,7 @@ Title and description are derived once at import, not copied:
 | `tags` | `tags_json` | Preserve the normalized list |
 | `links` | Link snapshots | Extracted in a second pass |
 | `steps` | `steps_json` | Mapped per step |
-| `blocking_reason` | `blocking_reason` | Exact |
+| `blocking_reason` | blocked reason text | When status is blocked |
 | `cancellation_reason` | `cancellation_reason` | Exact |
 | `verification` | `verification` | Exact |
 | `created_at` | `created_at` | Exact |

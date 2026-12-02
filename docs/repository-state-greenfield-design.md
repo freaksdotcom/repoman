@@ -182,6 +182,8 @@ CREATE TABLE todo_snapshots (
     verification TEXT,
     blocking_reason TEXT,
     review_after TEXT,
+    blocked_by_domain TEXT,
+    blocked_by_id TEXT,
     tags_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -195,6 +197,10 @@ CREATE TABLE todo_snapshots (
     CHECK (terminal_reason IS NULL OR terminal_reason IN (
         'completed', 'cancelled', 'removed', 'skipped'
     )),
+    CHECK ((blocked_by_domain IS NULL) = (blocked_by_id IS NULL)),
+    CHECK (blocking_reason IS NULL OR status = 'blocked'),
+    CHECK (review_after IS NULL OR status = 'blocked'),
+    CHECK (blocked_by_domain IS NULL OR status = 'blocked'),
     CHECK (status <> 'terminal' OR terminal_reason <> 'completed' OR verification IS NOT NULL)
 );
 
@@ -207,6 +213,10 @@ CREATE TABLE context_topic_snapshots (
     description TEXT NOT NULL DEFAULT '',
     sections_json TEXT NOT NULL DEFAULT '[]',
     tags_json TEXT NOT NULL DEFAULT '[]',
+    blocking_reason TEXT,
+    review_after TEXT,
+    blocked_by_domain TEXT,
+    blocked_by_id TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
@@ -218,7 +228,11 @@ CREATE TABLE context_topic_snapshots (
     CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
     CHECK (terminal_reason IS NULL OR terminal_reason IN (
         'completed', 'cancelled', 'removed', 'skipped'
-    ))
+    )),
+    CHECK ((blocked_by_domain IS NULL) = (blocked_by_id IS NULL)),
+    CHECK (blocking_reason IS NULL OR status = 'blocked'),
+    CHECK (review_after IS NULL OR status = 'blocked'),
+    CHECK (blocked_by_domain IS NULL OR status = 'blocked')
 );
 
 CREATE TABLE plan_snapshots (
@@ -233,6 +247,9 @@ CREATE TABLE plan_snapshots (
     steps_json TEXT NOT NULL DEFAULT '[]',
     tags_json TEXT NOT NULL DEFAULT '[]',
     blocking_reason TEXT,
+    review_after TEXT,
+    blocked_by_domain TEXT,
+    blocked_by_id TEXT,
     cancellation_reason TEXT,
     verification TEXT,
     created_at TEXT NOT NULL,
@@ -247,7 +264,11 @@ CREATE TABLE plan_snapshots (
     CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
     CHECK (terminal_reason IS NULL OR terminal_reason IN (
         'completed', 'cancelled', 'removed', 'skipped'
-    ))
+    )),
+    CHECK ((blocked_by_domain IS NULL) = (blocked_by_id IS NULL)),
+    CHECK (blocking_reason IS NULL OR status = 'blocked'),
+    CHECK (review_after IS NULL OR status = 'blocked'),
+    CHECK (blocked_by_domain IS NULL OR status = 'blocked')
 );
 
 CREATE TABLE link_snapshots (
@@ -255,6 +276,10 @@ CREATE TABLE link_snapshots (
     link_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('draft', 'open', 'active', 'blocked', 'terminal')),
+    blocking_reason TEXT,
+    review_after TEXT,
+    blocked_by_domain TEXT,
+    blocked_by_id TEXT,
     source_domain TEXT NOT NULL CHECK (source_domain IN ('todo', 'context', 'plan')),
     source_id TEXT NOT NULL,
     target_domain TEXT NOT NULL CHECK (target_domain IN ('todo', 'context', 'plan')),
@@ -273,7 +298,11 @@ CREATE TABLE link_snapshots (
     CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
     CHECK (terminal_reason IS NULL OR terminal_reason IN (
         'completed', 'cancelled', 'removed', 'skipped'
-    ))
+    )),
+    CHECK ((blocked_by_domain IS NULL) = (blocked_by_id IS NULL)),
+    CHECK (blocking_reason IS NULL OR status = 'blocked'),
+    CHECK (review_after IS NULL OR status = 'blocked'),
+    CHECK (blocked_by_domain IS NULL OR status = 'blocked')
 );
 
 CREATE TABLE vector_meta (
@@ -530,6 +559,11 @@ share their plan's revision and do not implement it.
 `RecordTags` exposes tags for todos, context topics, and plans. Plan steps and
 links do not carry tags and do not implement it.
 
+`Status::Blocked` carries `BlockedState`, which combines an optional
+`BlockReason` with an optional review time. `BlockReason` is either free-form
+text or a `RecordRef` with an optional note. This lets any metadata-backed
+record reference the work that blocks it without adding a separate link record.
+
 Links derive their title from the link type and endpoints. Repositories are
 identity rows without a lifecycle status and keep their own shape.
 
@@ -564,8 +598,9 @@ database path is supplied, the importer persists through `SqliteStore::import`.
 - A completed todo requires verification evidence and terminal reason
   `completed`.
 - A removed todo uses terminal reason `removed` and retains the full content.
-- Waiting and deferred work is stored as `blocked`; `review_after` carries the
-  scheduled time and hides the record from the default list until it arrives.
+- Waiting and deferred work is stored as `blocked`. `BlockedState` carries an
+  optional text or record reason and an optional `review_after` time. Scheduled
+  records stay hidden from the default list until that time arrives.
 - Entering active sets `started_at` when it is unset.
 - Claiming sets status to active and records the owner.
 - The default list excludes removed todos and scheduled records whose review
@@ -630,7 +665,8 @@ Todos, plans, context topics, plan steps, and links share one state machine:
 - draft to open, active, or terminal cancelled, removed, or skipped
 - open to active, blocked, or terminal cancelled, removed, or skipped
 - active to open, blocked, or terminal completed, cancelled, removed, or skipped
-- blocked to open, active, or terminal completed, cancelled, removed, or skipped
+- blocked to open, active, another blocked state, or terminal completed,
+  cancelled, removed, or skipped
 - terminal completed or cancelled to open or active
 - terminal removed or skipped to any live status
 

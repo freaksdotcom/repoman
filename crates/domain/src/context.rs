@@ -251,7 +251,8 @@ impl RecordTags for ContextTopic {
 mod tests {
     use super::*;
     use crate::{
-        RecordLifecycle, RecordRevision, RecordTags, Revision, Status, TerminalReason, TopicId,
+        BlockedState, RecordLifecycle, RecordRevision, RecordTags, Revision, Status,
+        TerminalReason, TopicId,
     };
     use chrono::{DateTime, Utc};
 
@@ -341,7 +342,7 @@ mod tests {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
         let mut topic = ContextTopic::new(TopicId::new("t1"), "Title", "Summary", at);
         topic.set_title("New title");
-        topic.set_status(Status::Blocked);
+        topic.set_status(Status::Blocked(BlockedState::new()));
         topic.set_description("New summary");
         topic.set_tags(vec!["ops".to_owned()]);
         topic.set_sections(vec![ContextSection::new(
@@ -351,7 +352,7 @@ mod tests {
         )]);
 
         assert_eq!(topic.meta.title, "New title");
-        assert_eq!(topic.meta.status, Status::Blocked);
+        assert_eq!(topic.meta.status, Status::Blocked(BlockedState::new()));
         assert_eq!(topic.description(), "New summary");
         assert_eq!(topic.tags(), ["ops"]);
         assert_eq!(topic.sections().len(), 1);

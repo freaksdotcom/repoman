@@ -20,10 +20,6 @@ pub struct Todo {
     pub sort_order: i64,
     /// Evidence recorded when the todo is completed.
     pub verification: Option<String>,
-    /// Reason the todo is blocked.
-    pub blocking_reason: Option<String>,
-    /// Scheduled time for a blocked or deferred review.
-    pub review_after: Option<DateTime<Utc>>,
     /// Labels used for filtering and grouping.
     pub tags: Vec<String>,
 }
@@ -42,8 +38,6 @@ impl Todo {
             owner: None,
             sort_order: 0,
             verification: None,
-            blocking_reason: None,
-            review_after: None,
             tags: Vec::new(),
         }
     }
@@ -80,16 +74,6 @@ impl Todo {
         self.verification.as_deref()
     }
 
-    /// Returns the blocking reason.
-    pub fn blocking_reason(&self) -> Option<&str> {
-        self.blocking_reason.as_deref()
-    }
-
-    /// Returns the scheduled review time.
-    pub fn review_after(&self) -> Option<DateTime<Utc>> {
-        self.review_after
-    }
-
     /// Sets the title.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.meta.title = title.into();
@@ -121,16 +105,6 @@ impl Todo {
     /// Sets the completion evidence.
     pub fn set_verification(&mut self, verification: Option<String>) {
         self.verification = verification;
-    }
-
-    /// Sets the blocking reason.
-    pub fn set_blocking_reason(&mut self, blocking_reason: Option<String>) {
-        self.blocking_reason = blocking_reason;
-    }
-
-    /// Sets the scheduled review time.
-    pub fn set_review_after(&mut self, review_after: Option<DateTime<Utc>>) {
-        self.review_after = review_after;
     }
 
     /// Replaces the tags.
@@ -178,8 +152,6 @@ mod tests {
             owner: None,
             sort_order: 0,
             verification: None,
-            blocking_reason: None,
-            review_after: None,
             tags: vec!["backend".to_owned()],
         }
     }
@@ -261,7 +233,6 @@ mod tests {
     #[test]
     fn setters_update_todo_fields() {
         let at = DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch");
-        let review = DateTime::<Utc>::from_timestamp(10, 0).expect("valid timestamp");
         let mut todo = Todo::with_description(TodoId::new("t1"), "title", "details", at);
         todo.set_title("new title");
         todo.set_status(Status::Active);
@@ -269,8 +240,6 @@ mod tests {
         todo.set_owner(Some("alice@example.com".to_owned()));
         todo.set_sort_order(5);
         todo.set_verification(Some("tests pass".to_owned()));
-        todo.set_blocking_reason(Some("waiting on review".to_owned()));
-        todo.set_review_after(Some(review));
         todo.set_tags(vec!["ops".to_owned()]);
 
         assert_eq!(todo.meta.title, "new title");
@@ -279,8 +248,6 @@ mod tests {
         assert_eq!(todo.owner(), Some("alice@example.com"));
         assert_eq!(todo.sort_order(), 5);
         assert_eq!(todo.verification(), Some("tests pass"));
-        assert_eq!(todo.blocking_reason(), Some("waiting on review"));
-        assert_eq!(todo.review_after(), Some(review));
         assert_eq!(todo.tags(), ["ops"]);
     }
 }

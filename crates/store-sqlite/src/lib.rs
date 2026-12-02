@@ -15,9 +15,9 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
 use repository_state_domain::{
-    ChangeAction, ContextSection, ContextTopic, Link, LinkDomain, LinkId, LinkType, Plan, PlanId,
-    PlanMode, PlanStep, RecordMeta, RecordRef, RepositoryKey, Revision, StateError, StateErrorCode,
-    Status, TerminalReason, Todo, TodoId, TopicId,
+    BlockReason, BlockedState, ChangeAction, ContextSection, ContextTopic, Link, LinkDomain,
+    LinkId, LinkType, Plan, PlanId, PlanMode, PlanStep, RecordMeta, RecordRef, RepositoryKey,
+    Revision, StateError, StateErrorCode, Status, TerminalReason, Todo, TodoId, TopicId,
 };
 use repository_state_store::{
     ImportChange, ImportSnapshot, ImportSummary, RecordFilter, RecordStore, SearchHit,
@@ -164,8 +164,13 @@ impl SqliteStore {
             1 => {
                 migrate_v1_to_v2(&self.connection)?;
                 migrate_v2_to_v3(&self.connection)?;
+                migrate_v3_to_v4(&self.connection)?;
             }
-            2 => migrate_v2_to_v3(&self.connection)?,
+            2 => {
+                migrate_v2_to_v3(&self.connection)?;
+                migrate_v3_to_v4(&self.connection)?;
+            }
+            3 => migrate_v3_to_v4(&self.connection)?,
             SUPPORTED_SCHEMA_VERSION => self.connection.execute_batch(SCHEMA)?,
             version if version > SUPPORTED_SCHEMA_VERSION => {
                 return Err(SqliteStoreError::SchemaTooNew {
@@ -375,11 +380,7 @@ impl RecordStore for SqliteStore {
             .into_iter()
             .map(todo_from_row)
             .collect::<Result<Vec<_>, _>>()?;
-        todos.retain(|todo| {
-            filter.matches(todo)
-                && filter.matches_owner(todo.owner.as_deref())
-                && filter.matches_schedule(todo.review_after)
-        });
+        todos.retain(|todo| filter.matches(todo) && filter.matches_owner(todo.owner.as_deref()));
         if let Some(limit) = filter.limit {
             todos.truncate(limit);
         }
@@ -744,7 +745,7 @@ impl RecordStore for SqliteStore {
     }
 }
 
-const SUPPORTED_SCHEMA_VERSION: i64 = 3;
+const SUPPORTED_SCHEMA_VERSION: i64 = 4;
 
 fn migrate_v1_to_v2(connection: &Connection) -> Result<(), SqliteStoreError> {
     let transaction = connection.unchecked_transaction()?;
@@ -857,6 +858,51 @@ fn migrate_v2_to_v3(connection: &Connection) -> Result<(), SqliteStoreError> {
     Ok(())
 }
 
+fn migrate_v3_to_v4(connection: &Connection) -> Result<(), SqliteStoreError> {
+    let transaction = connection.unchecked_transaction()?;
+    for (table, column) in [
+        ("todo_snapshots", "blocked_by_domain"),
+        ("todo_snapshots", "blocked_by_id"),
+        ("plan_snapshots", "review_after"),
+        ("plan_snapshots", "blocked_by_domain"),
+        ("plan_snapshots", "blocked_by_id"),
+        ("context_topic_snapshots", "blocking_reason"),
+        ("context_topic_snapshots", "review_after"),
+        ("context_topic_snapshots", "blocked_by_domain"),
+        ("context_topic_snapshots", "blocked_by_id"),
+        ("link_snapshots", "blocking_reason"),
+        ("link_snapshots", "review_after"),
+        ("link_snapshots", "blocked_by_domain"),
+        ("link_snapshots", "blocked_by_id"),
+    ] {
+        add_text_column_if_missing(&transaction, table, column)?;
+    }
+    transaction.execute(
+        "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
+        [format_time(Utc::now())],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn add_text_column_if_missing(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+) -> Result<(), SqliteStoreError> {
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2
+        )",
+        params![table, column],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        connection.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT;"))?;
+    }
+    Ok(())
+}
+
 fn migrate_plan_step_json(connection: &Connection) -> Result<(), SqliteStoreError> {
     let rows = {
         let mut statement = connection
@@ -920,10 +966,10 @@ fn migrate_plan_step_value(step: &mut serde_json::Value) {
     object.remove("completed_at");
 }
 
-const TODO_COLUMNS: &str = "todo_id, revision, title, description, status, owner, sort_order, verification, blocking_reason, review_after, tags_json, created_at, updated_at, started_at, terminal_at, terminal_reason";
-const PLAN_COLUMNS: &str = "plan_id, revision, title, description, mode, owner, steps_json, tags_json, status, blocking_reason, cancellation_reason, verification, created_at, updated_at, started_at, terminal_at, terminal_reason";
-const CONTEXT_COLUMNS: &str = "topic_id, revision, title, description, sections_json, tags_json, status, created_at, updated_at, started_at, terminal_at, terminal_reason";
-const LINK_COLUMNS: &str = "link_id, revision, status, source_domain, source_id, target_domain, target_id, link_type, created_at, updated_at, started_at, terminal_at, terminal_reason";
+const TODO_COLUMNS: &str = "todo_id, revision, title, description, status, owner, sort_order, verification, blocking_reason, review_after, blocked_by_domain, blocked_by_id, tags_json, created_at, updated_at, started_at, terminal_at, terminal_reason";
+const PLAN_COLUMNS: &str = "plan_id, revision, title, description, mode, owner, steps_json, tags_json, status, blocking_reason, review_after, blocked_by_domain, blocked_by_id, cancellation_reason, verification, created_at, updated_at, started_at, terminal_at, terminal_reason";
+const CONTEXT_COLUMNS: &str = "topic_id, revision, title, description, sections_json, tags_json, status, blocking_reason, review_after, blocked_by_domain, blocked_by_id, created_at, updated_at, started_at, terminal_at, terminal_reason";
+const LINK_COLUMNS: &str = "link_id, revision, status, blocking_reason, review_after, blocked_by_domain, blocked_by_id, source_domain, source_id, target_domain, target_id, link_type, created_at, updated_at, started_at, terminal_at, terminal_reason";
 
 struct TodoRow {
     todo_id: String,
@@ -936,6 +982,8 @@ struct TodoRow {
     verification: Option<String>,
     blocking_reason: Option<String>,
     review_after: Option<String>,
+    blocked_by_domain: Option<String>,
+    blocked_by_id: Option<String>,
     tags_json: String,
     created_at: String,
     updated_at: String,
@@ -955,6 +1003,9 @@ struct PlanRow {
     tags_json: String,
     status: String,
     blocking_reason: Option<String>,
+    review_after: Option<String>,
+    blocked_by_domain: Option<String>,
+    blocked_by_id: Option<String>,
     cancellation_reason: Option<String>,
     verification: Option<String>,
     created_at: String,
@@ -972,6 +1023,10 @@ struct ContextRow {
     sections_json: String,
     tags_json: String,
     status: String,
+    blocking_reason: Option<String>,
+    review_after: Option<String>,
+    blocked_by_domain: Option<String>,
+    blocked_by_id: Option<String>,
     created_at: String,
     updated_at: String,
     started_at: Option<String>,
@@ -983,6 +1038,10 @@ struct LinkRow {
     link_id: String,
     revision: i64,
     status: String,
+    blocking_reason: Option<String>,
+    review_after: Option<String>,
+    blocked_by_domain: Option<String>,
+    blocked_by_id: Option<String>,
     source_domain: String,
     source_id: String,
     target_domain: String,
@@ -1007,12 +1066,14 @@ fn todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoRow> {
         verification: row.get(7)?,
         blocking_reason: row.get(8)?,
         review_after: row.get(9)?,
-        tags_json: row.get(10)?,
-        created_at: row.get(11)?,
-        updated_at: row.get(12)?,
-        started_at: row.get(13)?,
-        terminal_at: row.get(14)?,
-        terminal_reason: row.get(15)?,
+        blocked_by_domain: row.get(10)?,
+        blocked_by_id: row.get(11)?,
+        tags_json: row.get(12)?,
+        created_at: row.get(13)?,
+        updated_at: row.get(14)?,
+        started_at: row.get(15)?,
+        terminal_at: row.get(16)?,
+        terminal_reason: row.get(17)?,
     })
 }
 
@@ -1028,13 +1089,16 @@ fn plan_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlanRow> {
         tags_json: row.get(7)?,
         status: row.get(8)?,
         blocking_reason: row.get(9)?,
-        cancellation_reason: row.get(10)?,
-        verification: row.get(11)?,
-        created_at: row.get(12)?,
-        updated_at: row.get(13)?,
-        started_at: row.get(14)?,
-        terminal_at: row.get(15)?,
-        terminal_reason: row.get(16)?,
+        review_after: row.get(10)?,
+        blocked_by_domain: row.get(11)?,
+        blocked_by_id: row.get(12)?,
+        cancellation_reason: row.get(13)?,
+        verification: row.get(14)?,
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
+        started_at: row.get(17)?,
+        terminal_at: row.get(18)?,
+        terminal_reason: row.get(19)?,
     })
 }
 
@@ -1047,11 +1111,15 @@ fn context_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContextRow> {
         sections_json: row.get(4)?,
         tags_json: row.get(5)?,
         status: row.get(6)?,
-        created_at: row.get(7)?,
-        updated_at: row.get(8)?,
-        started_at: row.get(9)?,
-        terminal_at: row.get(10)?,
-        terminal_reason: row.get(11)?,
+        blocking_reason: row.get(7)?,
+        review_after: row.get(8)?,
+        blocked_by_domain: row.get(9)?,
+        blocked_by_id: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
+        started_at: row.get(13)?,
+        terminal_at: row.get(14)?,
+        terminal_reason: row.get(15)?,
     })
 }
 
@@ -1060,16 +1128,20 @@ fn link_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LinkRow> {
         link_id: row.get(0)?,
         revision: row.get(1)?,
         status: row.get(2)?,
-        source_domain: row.get(3)?,
-        source_id: row.get(4)?,
-        target_domain: row.get(5)?,
-        target_id: row.get(6)?,
-        link_type: row.get(7)?,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
-        started_at: row.get(10)?,
-        terminal_at: row.get(11)?,
-        terminal_reason: row.get(12)?,
+        blocking_reason: row.get(3)?,
+        review_after: row.get(4)?,
+        blocked_by_domain: row.get(5)?,
+        blocked_by_id: row.get(6)?,
+        source_domain: row.get(7)?,
+        source_id: row.get(8)?,
+        target_domain: row.get(9)?,
+        target_id: row.get(10)?,
+        link_type: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
+        started_at: row.get(14)?,
+        terminal_at: row.get(15)?,
+        terminal_reason: row.get(16)?,
     })
 }
 
@@ -1081,6 +1153,10 @@ fn todo_from_row(row: TodoRow) -> Result<Todo, SqliteStoreError> {
             &row.status,
             row.terminal_at.as_deref(),
             row.terminal_reason.as_deref(),
+            row.blocking_reason.as_deref(),
+            row.blocked_by_domain.as_deref(),
+            row.blocked_by_id.as_deref(),
+            row.review_after.as_deref(),
         )?,
         created_at: parse_time(&row.created_at)?,
         updated_at: parse_time(&row.updated_at)?,
@@ -1093,8 +1169,6 @@ fn todo_from_row(row: TodoRow) -> Result<Todo, SqliteStoreError> {
         owner: row.owner,
         sort_order: row.sort_order,
         verification: row.verification,
-        blocking_reason: row.blocking_reason,
-        review_after: opt_time(row.review_after.as_deref())?,
         tags: serde_json::from_str(&row.tags_json)?,
     })
 }
@@ -1107,6 +1181,10 @@ fn plan_from_row(row: PlanRow) -> Result<Plan, SqliteStoreError> {
             &row.status,
             row.terminal_at.as_deref(),
             row.terminal_reason.as_deref(),
+            row.blocking_reason.as_deref(),
+            row.blocked_by_domain.as_deref(),
+            row.blocked_by_id.as_deref(),
+            row.review_after.as_deref(),
         )?,
         created_at: parse_time(&row.created_at)?,
         updated_at: parse_time(&row.updated_at)?,
@@ -1122,7 +1200,6 @@ fn plan_from_row(row: PlanRow) -> Result<Plan, SqliteStoreError> {
         owner: row.owner,
         steps: serde_json::from_str::<Vec<PlanStep>>(&row.steps_json)?,
         tags: serde_json::from_str(&row.tags_json)?,
-        blocking_reason: row.blocking_reason,
         cancellation_reason: row.cancellation_reason,
         verification: row.verification,
     })
@@ -1136,6 +1213,10 @@ fn context_from_row(row: ContextRow) -> Result<ContextTopic, SqliteStoreError> {
             &row.status,
             row.terminal_at.as_deref(),
             row.terminal_reason.as_deref(),
+            row.blocking_reason.as_deref(),
+            row.blocked_by_domain.as_deref(),
+            row.blocked_by_id.as_deref(),
+            row.review_after.as_deref(),
         )?,
         created_at: parse_time(&row.created_at)?,
         updated_at: parse_time(&row.updated_at)?,
@@ -1167,6 +1248,10 @@ fn link_from_row(row: LinkRow) -> Result<Link, SqliteStoreError> {
             &row.status,
             row.terminal_at.as_deref(),
             row.terminal_reason.as_deref(),
+            row.blocking_reason.as_deref(),
+            row.blocked_by_domain.as_deref(),
+            row.blocked_by_id.as_deref(),
+            row.review_after.as_deref(),
         )?,
         source: RecordRef::new(source_domain, row.source_id),
         target: RecordRef::new(target_domain, row.target_id),
@@ -1192,6 +1277,39 @@ impl ConflictPolicy {
     }
 }
 
+struct StoredBlock<'a> {
+    reason: Option<&'a str>,
+    domain: Option<&'static str>,
+    id: Option<&'a str>,
+    review_after: Option<String>,
+}
+
+fn stored_block(status: &Status) -> StoredBlock<'_> {
+    let Some(state) = status.blocked_state() else {
+        return StoredBlock {
+            reason: None,
+            domain: None,
+            id: None,
+            review_after: None,
+        };
+    };
+    let (reason, domain, id) = match &state.reason {
+        Some(BlockReason::Text(text)) => (Some(text.as_str()), None, None),
+        Some(BlockReason::Record { target, note }) => (
+            note.as_deref(),
+            Some(target.domain.as_str()),
+            Some(target.id.as_str()),
+        ),
+        None => (None, None, None),
+    };
+    StoredBlock {
+        reason,
+        domain,
+        id,
+        review_after: state.review_after.map(format_time),
+    }
+}
+
 fn insert_todo_snapshot(
     connection: &Connection,
     repository_id: i64,
@@ -1199,12 +1317,13 @@ fn insert_todo_snapshot(
     revision: Revision,
     conflict: ConflictPolicy,
 ) -> Result<bool, SqliteStoreError> {
+    let block = stored_block(&todo.meta.status);
     let sql = format!(
         "INSERT INTO todo_snapshots (
             repository_id, todo_id, revision, title, description, status, owner, sort_order,
-            verification, blocking_reason, review_after, tags_json, created_at, updated_at,
-            started_at, terminal_at, terminal_reason
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17){}",
+            verification, blocking_reason, review_after, blocked_by_domain, blocked_by_id,
+            tags_json, created_at, updated_at, started_at, terminal_at, terminal_reason
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19){}",
         conflict.on_conflict("repository_id, todo_id, revision"),
     );
     let inserted = connection.execute(
@@ -1219,8 +1338,10 @@ fn insert_todo_snapshot(
             todo.owner.as_deref(),
             todo.sort_order,
             todo.verification.as_deref(),
-            todo.blocking_reason.as_deref(),
-            todo.review_after.map(format_time),
+            block.reason,
+            block.review_after,
+            block.domain,
+            block.id,
             serde_json::to_string(&todo.tags)?,
             format_time(todo.meta.created_at),
             format_time(todo.meta.updated_at),
@@ -1242,12 +1363,14 @@ fn insert_plan_snapshot(
     revision: Revision,
     conflict: ConflictPolicy,
 ) -> Result<bool, SqliteStoreError> {
+    let block = stored_block(&plan.meta.status);
     let sql = format!(
         "INSERT INTO plan_snapshots (
             repository_id, plan_id, revision, title, description, mode, owner, steps_json,
-            tags_json, status, blocking_reason, cancellation_reason, verification,
-            created_at, updated_at, started_at, terminal_at, terminal_reason
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18){}",
+            tags_json, status, blocking_reason, review_after, blocked_by_domain, blocked_by_id,
+            cancellation_reason, verification, created_at, updated_at, started_at, terminal_at,
+            terminal_reason
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21){}",
         conflict.on_conflict("repository_id, plan_id, revision"),
     );
     let inserted = connection.execute(
@@ -1263,7 +1386,10 @@ fn insert_plan_snapshot(
             serde_json::to_string(&plan.steps)?,
             serde_json::to_string(&plan.tags)?,
             plan.meta.status.as_str(),
-            plan.blocking_reason.as_deref(),
+            block.reason,
+            block.review_after,
+            block.domain,
+            block.id,
             plan.cancellation_reason.as_deref(),
             plan.verification.as_deref(),
             format_time(plan.meta.created_at),
@@ -1286,11 +1412,13 @@ fn insert_context_snapshot(
     revision: Revision,
     conflict: ConflictPolicy,
 ) -> Result<bool, SqliteStoreError> {
+    let block = stored_block(&context.meta.status);
     let sql = format!(
         "INSERT INTO context_topic_snapshots (
             repository_id, topic_id, revision, title, description, sections_json, tags_json,
-            status, created_at, updated_at, started_at, terminal_at, terminal_reason
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13){}",
+            status, blocking_reason, review_after, blocked_by_domain, blocked_by_id,
+            created_at, updated_at, started_at, terminal_at, terminal_reason
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17){}",
         conflict.on_conflict("repository_id, topic_id, revision"),
     );
     let inserted = connection.execute(
@@ -1304,6 +1432,10 @@ fn insert_context_snapshot(
             serde_json::to_string(&context.sections)?,
             serde_json::to_string(&context.tags)?,
             context.meta.status.as_str(),
+            block.reason,
+            block.review_after,
+            block.domain,
+            block.id,
             format_time(context.meta.created_at),
             format_time(context.meta.updated_at),
             context.meta.started_at.map(format_time),
@@ -1325,12 +1457,14 @@ fn insert_link_snapshot(
     revision: Revision,
     conflict: ConflictPolicy,
 ) -> Result<bool, SqliteStoreError> {
+    let block = stored_block(&link.status);
     let sql = format!(
         "INSERT INTO link_snapshots (
-            repository_id, link_id, revision, status, source_domain, source_id,
-            target_domain, target_id, link_type, created_at, updated_at, started_at,
-            terminal_at, terminal_reason
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14){}",
+            repository_id, link_id, revision, status, blocking_reason, review_after,
+            blocked_by_domain, blocked_by_id, source_domain, source_id, target_domain,
+            target_id, link_type, created_at, updated_at, started_at, terminal_at,
+            terminal_reason
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18){}",
         conflict.on_conflict("repository_id, link_id, revision"),
     );
     let inserted = connection.execute(
@@ -1340,6 +1474,10 @@ fn insert_link_snapshot(
             link.link_id.as_str(),
             revision.get() as i64,
             link.status.as_str(),
+            block.reason,
+            block.review_after,
+            block.domain,
+            block.id,
             link.source.domain.as_str(),
             &link.source.id,
             link.target.domain.as_str(),
@@ -1371,8 +1509,15 @@ fn next_snapshot_revision(
                     current: Some(current_revision),
                 });
             }
-            let previous =
-                status_from_row(&status, terminal_at.as_deref(), terminal_reason.as_deref())?;
+            let previous = status_from_row(
+                &status,
+                terminal_at.as_deref(),
+                terminal_reason.as_deref(),
+                None,
+                None,
+                None,
+                None,
+            )?;
             if (previous.is_terminal() && next_status.is_terminal())
                 || (&previous != next_status && !previous.can_transition_to(next_status))
             {
@@ -1418,7 +1563,7 @@ fn action_for(previous: Option<&Status>, next: &Status) -> ChangeAction {
         Some(TerminalReason::Skipped) => ChangeAction::SkipStep,
         None => match next {
             Status::Active => ChangeAction::Start,
-            Status::Blocked => ChangeAction::Block,
+            Status::Blocked(_) => ChangeAction::Block,
             _ => ChangeAction::Edit,
         },
     }
@@ -1439,6 +1584,10 @@ fn status_from_row(
     status: &str,
     terminal_at: Option<&str>,
     terminal_reason: Option<&str>,
+    blocking_reason: Option<&str>,
+    blocked_by_domain: Option<&str>,
+    blocked_by_id: Option<&str>,
+    review_after: Option<&str>,
 ) -> Result<Status, SqliteStoreError> {
     if status == "terminal" {
         let at = terminal_at.ok_or_else(|| {
@@ -1452,9 +1601,46 @@ fn status_from_row(
         })?;
         return Ok(Status::terminal(parse_time(at)?, reason));
     }
+    if status == "blocked" {
+        if terminal_at.is_some() || terminal_reason.is_some() {
+            return Err(SqliteStoreError::Invalid(
+                "blocked status has terminal metadata".to_owned(),
+            ));
+        }
+        let reason = match (blocked_by_domain, blocked_by_id) {
+            (Some(domain), Some(id)) => {
+                let domain = LinkDomain::from_text(domain).ok_or_else(|| {
+                    SqliteStoreError::Invalid(format!("invalid blocked_by_domain {domain:?}"))
+                })?;
+                Some(BlockReason::Record {
+                    target: RecordRef::new(domain, id),
+                    note: blocking_reason.map(str::to_owned),
+                })
+            }
+            (None, None) => blocking_reason.map(|reason| BlockReason::Text(reason.to_owned())),
+            _ => {
+                return Err(SqliteStoreError::Invalid(
+                    "blocked record has incomplete blocked_by columns".to_owned(),
+                ));
+            }
+        };
+        return Ok(Status::Blocked(BlockedState {
+            reason,
+            review_after: opt_time(review_after)?,
+        }));
+    }
     if terminal_at.is_some() || terminal_reason.is_some() {
         return Err(SqliteStoreError::Invalid(
             "non-terminal status has terminal metadata".to_owned(),
+        ));
+    }
+    if blocking_reason.is_some()
+        || blocked_by_domain.is_some()
+        || blocked_by_id.is_some()
+        || review_after.is_some()
+    {
+        return Err(SqliteStoreError::Invalid(
+            "non-blocked status has blocked metadata".to_owned(),
         ));
     }
     Status::from_text(status)
@@ -1575,6 +1761,8 @@ CREATE TABLE IF NOT EXISTS todo_snapshots (
     verification TEXT,
     blocking_reason TEXT,
     review_after TEXT,
+    blocked_by_domain TEXT CHECK (blocked_by_domain IS NULL OR blocked_by_domain IN ('todo','context','plan')),
+    blocked_by_id TEXT,
     tags_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -1586,6 +1774,10 @@ CREATE TABLE IF NOT EXISTS todo_snapshots (
     CHECK ((status = 'terminal') = (terminal_at IS NOT NULL)),
     CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
     CHECK (terminal_reason IS NULL OR terminal_reason IN ('completed','cancelled','removed','skipped')),
+    CHECK ((blocked_by_domain IS NULL) = (blocked_by_id IS NULL)),
+    CHECK (blocking_reason IS NULL OR status = 'blocked'),
+    CHECK (review_after IS NULL OR status = 'blocked'),
+    CHECK (blocked_by_domain IS NULL OR status = 'blocked'),
     CHECK (status <> 'terminal' OR terminal_reason <> 'completed' OR verification IS NOT NULL)
 );
 
@@ -1598,6 +1790,10 @@ CREATE TABLE IF NOT EXISTS context_topic_snapshots (
     sections_json TEXT NOT NULL DEFAULT '[]',
     tags_json TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','terminal')),
+    blocking_reason TEXT,
+    review_after TEXT,
+    blocked_by_domain TEXT CHECK (blocked_by_domain IS NULL OR blocked_by_domain IN ('todo','context','plan')),
+    blocked_by_id TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
@@ -1607,7 +1803,11 @@ CREATE TABLE IF NOT EXISTS context_topic_snapshots (
     CHECK (revision > 0),
     CHECK ((status = 'terminal') = (terminal_at IS NOT NULL)),
     CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
-    CHECK (terminal_reason IS NULL OR terminal_reason IN ('completed','cancelled','removed','skipped'))
+    CHECK (terminal_reason IS NULL OR terminal_reason IN ('completed','cancelled','removed','skipped')),
+    CHECK ((blocked_by_domain IS NULL) = (blocked_by_id IS NULL)),
+    CHECK (blocking_reason IS NULL OR status = 'blocked'),
+    CHECK (review_after IS NULL OR status = 'blocked'),
+    CHECK (blocked_by_domain IS NULL OR status = 'blocked')
 );
 
 CREATE TABLE IF NOT EXISTS plan_snapshots (
@@ -1622,6 +1822,9 @@ CREATE TABLE IF NOT EXISTS plan_snapshots (
     tags_json TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','terminal')),
     blocking_reason TEXT,
+    review_after TEXT,
+    blocked_by_domain TEXT CHECK (blocked_by_domain IS NULL OR blocked_by_domain IN ('todo','context','plan')),
+    blocked_by_id TEXT,
     cancellation_reason TEXT,
     verification TEXT,
     created_at TEXT NOT NULL,
@@ -1634,7 +1837,11 @@ CREATE TABLE IF NOT EXISTS plan_snapshots (
     CHECK (status <> 'active' OR started_at IS NOT NULL),
     CHECK ((status = 'terminal') = (terminal_at IS NOT NULL)),
     CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
-    CHECK (terminal_reason IS NULL OR terminal_reason IN ('completed','cancelled','removed','skipped'))
+    CHECK (terminal_reason IS NULL OR terminal_reason IN ('completed','cancelled','removed','skipped')),
+    CHECK ((blocked_by_domain IS NULL) = (blocked_by_id IS NULL)),
+    CHECK (blocking_reason IS NULL OR status = 'blocked'),
+    CHECK (review_after IS NULL OR status = 'blocked'),
+    CHECK (blocked_by_domain IS NULL OR status = 'blocked')
 );
 
 CREATE TABLE IF NOT EXISTS link_snapshots (
@@ -1642,6 +1849,10 @@ CREATE TABLE IF NOT EXISTS link_snapshots (
     link_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','terminal')),
+    blocking_reason TEXT,
+    review_after TEXT,
+    blocked_by_domain TEXT CHECK (blocked_by_domain IS NULL OR blocked_by_domain IN ('todo','context','plan')),
+    blocked_by_id TEXT,
     source_domain TEXT NOT NULL CHECK (source_domain IN ('todo','context','plan')),
     source_id TEXT NOT NULL,
     target_domain TEXT NOT NULL CHECK (target_domain IN ('todo','context','plan')),
@@ -1656,7 +1867,11 @@ CREATE TABLE IF NOT EXISTS link_snapshots (
     CHECK (revision > 0),
     CHECK ((status = 'terminal') = (terminal_at IS NOT NULL)),
     CHECK ((status = 'terminal') = (terminal_reason IS NOT NULL)),
-    CHECK (terminal_reason IS NULL OR terminal_reason IN ('completed','cancelled','removed','skipped'))
+    CHECK (terminal_reason IS NULL OR terminal_reason IN ('completed','cancelled','removed','skipped')),
+    CHECK ((blocked_by_domain IS NULL) = (blocked_by_id IS NULL)),
+    CHECK (blocking_reason IS NULL OR status = 'blocked'),
+    CHECK (review_after IS NULL OR status = 'blocked'),
+    CHECK (blocked_by_domain IS NULL OR status = 'blocked')
 );
 
 CREATE VIEW IF NOT EXISTS current_todos AS
@@ -1925,8 +2140,10 @@ mod tests {
         let mut store = store();
         let repository = RepositoryKey::new("repo1");
         let mut todo = Todo::new(TodoId::new("t1"), "Scheduled", at(0));
-        todo.set_status(Status::Blocked);
-        todo.set_review_after(Some(at(100)));
+        todo.set_status(Status::Blocked(BlockedState {
+            reason: None,
+            review_after: Some(at(100)),
+        }));
         store.save_todo(&repository, todo, None).unwrap();
 
         let before_due = store
@@ -1950,6 +2167,70 @@ mod tests {
             )
             .unwrap();
         assert_eq!(due.len(), 1);
+    }
+
+    #[test]
+    fn blocked_plans_and_contexts_store_reasons_and_share_schedule_filters() {
+        let mut store = store();
+        let repository = RepositoryKey::new("repo1");
+
+        let mut plan = Plan::new(PlanId::new("p1"), "Plan", "Objective", at(0));
+        plan.set_status(Status::Active);
+        plan.meta.set_started_at(Some(at(0)));
+        store.save_plan(&repository, plan, None).unwrap();
+        let mut plan = store
+            .plan(&repository, &PlanId::new("p1"))
+            .unwrap()
+            .expect("plan exists");
+        plan.set_status(Status::Blocked(BlockedState {
+            reason: Some(BlockReason::Record {
+                target: RecordRef::context(&TopicId::new("c1")),
+                note: Some("waiting for context".to_owned()),
+            }),
+            review_after: Some(at(100)),
+        }));
+        store
+            .save_plan(&repository, plan, Some(Revision::FIRST))
+            .unwrap();
+
+        let mut context = ContextTopic::new(TopicId::new("c1"), "Context", "", at(0));
+        store
+            .save_context(&repository, context.clone(), None)
+            .unwrap();
+        context.set_status(Status::Blocked(BlockedState {
+            reason: Some(BlockReason::Text("waiting for review".to_owned())),
+            review_after: Some(at(100)),
+        }));
+        store
+            .save_context(&repository, context, Some(Revision::FIRST))
+            .unwrap();
+
+        let filter = RecordFilter {
+            review_due_by: Some(at(99)),
+            ..RecordFilter::default()
+        };
+        assert!(store.plans(&repository, &filter).unwrap().is_empty());
+        assert!(store.contexts(&repository, &filter).unwrap().is_empty());
+
+        let due = RecordFilter {
+            review_due_by: Some(at(100)),
+            ..RecordFilter::default()
+        };
+        assert_eq!(store.plans(&repository, &due).unwrap().len(), 1);
+        assert_eq!(store.contexts(&repository, &due).unwrap().len(), 1);
+
+        let plan = store
+            .plan(&repository, &PlanId::new("p1"))
+            .unwrap()
+            .expect("plan exists");
+        assert_eq!(
+            plan.meta.status.block_reason(),
+            Some(&BlockReason::Record {
+                target: RecordRef::context(&TopicId::new("c1")),
+                note: Some("waiting for context".to_owned()),
+            })
+        );
+        assert_eq!(plan.meta.status.review_after(), Some(at(100)));
     }
 
     #[test]
@@ -2446,13 +2727,14 @@ mod tests {
 
         migrate_v1_to_v2(&connection).unwrap();
         migrate_v2_to_v3(&connection).unwrap();
+        migrate_v3_to_v4(&connection).unwrap();
 
         let version: i64 = connection
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
 
         let has_actor: bool = connection
             .query_row(

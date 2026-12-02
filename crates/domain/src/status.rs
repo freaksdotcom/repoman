@@ -3,6 +3,8 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::RecordRef;
+
 /// Reason a record entered the terminal state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +56,42 @@ pub struct TerminalState {
     pub reason: TerminalReason,
 }
 
+/// Why a record is blocked.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockReason {
+    /// Free-form reason text.
+    Text(String),
+    /// A record that blocks this record, with an optional note.
+    Record {
+        target: RecordRef,
+        note: Option<String>,
+    },
+}
+
+/// Blocked-state details.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BlockedState {
+    pub reason: Option<BlockReason>,
+    pub review_after: Option<DateTime<Utc>>,
+}
+
+impl BlockedState {
+    /// Creates a blocked state with no reason or review time.
+    pub const fn new() -> Self {
+        Self {
+            reason: None,
+            review_after: None,
+        }
+    }
+}
+
+impl Default for BlockedState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TerminalState {
     /// Creates a terminal state.
     pub const fn new(at: DateTime<Utc>, reason: TerminalReason) -> Self {
@@ -71,7 +109,7 @@ pub enum Status {
     Draft,
     Open,
     Active,
-    Blocked,
+    Blocked(BlockedState),
     Terminal(TerminalState),
 }
 
@@ -87,7 +125,7 @@ impl Status {
             Self::Draft => "draft",
             Self::Open => "open",
             Self::Active => "active",
-            Self::Blocked => "blocked",
+            Self::Blocked(_) => "blocked",
             Self::Terminal(_) => "terminal",
         }
     }
@@ -99,7 +137,7 @@ impl Status {
             "draft" => Some(Self::Draft),
             "open" => Some(Self::Open),
             "active" => Some(Self::Active),
-            "blocked" => Some(Self::Blocked),
+            "blocked" => None,
             _ => None,
         }
     }
@@ -132,6 +170,24 @@ impl Status {
         self.terminal_state().map(|state| state.reason)
     }
 
+    /// Returns the blocked state, if present.
+    pub const fn blocked_state(&self) -> Option<&BlockedState> {
+        match self {
+            Self::Blocked(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    /// Returns the block reason, if present.
+    pub fn block_reason(&self) -> Option<&BlockReason> {
+        self.blocked_state().and_then(|state| state.reason.as_ref())
+    }
+
+    /// Returns the scheduled review time, if present.
+    pub fn review_after(&self) -> Option<DateTime<Utc>> {
+        self.blocked_state().and_then(|state| state.review_after)
+    }
+
     /// Returns true when the record ended with completion.
     pub fn is_completed(&self) -> bool {
         self.terminal_reason() == Some(TerminalReason::Completed)
@@ -160,7 +216,7 @@ impl Status {
                 _ => false,
             },
             Self::Open => match next {
-                Self::Active | Self::Blocked => true,
+                Self::Active | Self::Blocked(_) => true,
                 Self::Terminal(state) => matches!(
                     state.reason,
                     TerminalReason::Cancelled | TerminalReason::Removed | TerminalReason::Skipped
@@ -168,7 +224,7 @@ impl Status {
                 _ => false,
             },
             Self::Active => match next {
-                Self::Open | Self::Blocked => true,
+                Self::Open | Self::Blocked(_) => true,
                 Self::Terminal(state) => matches!(
                     state.reason,
                     TerminalReason::Completed
@@ -178,8 +234,8 @@ impl Status {
                 ),
                 _ => false,
             },
-            Self::Blocked => match next {
-                Self::Open | Self::Active => true,
+            Self::Blocked(_) => match next {
+                Self::Open | Self::Active | Self::Blocked(_) => true,
                 Self::Terminal(state) => matches!(
                     state.reason,
                     TerminalReason::Completed
@@ -230,10 +286,32 @@ mod tests {
     }
 
     #[test]
+    fn blocked_status_serializes_reason_and_review_time() {
+        let status = Status::Blocked(BlockedState {
+            reason: Some(BlockReason::Record {
+                target: RecordRef::todo(&crate::TodoId::new("t1")),
+                note: Some("waiting for the dependency".to_owned()),
+            }),
+            review_after: Some(at(10)),
+        });
+        let value = serde_json::to_value(&status).unwrap();
+        assert_eq!(
+            value["blocked"]["reason"]["record"]["target"]["domain"],
+            "todo"
+        );
+        assert_eq!(value["blocked"]["reason"]["record"]["target"]["id"], "t1");
+        assert_eq!(value["blocked"]["review_after"], "1970-01-01T00:00:10Z");
+        assert_eq!(status.review_after(), Some(at(10)));
+    }
+
+    #[test]
     fn live_statuses_round_trip_text() {
-        for status in [Status::Draft, Status::Open, Status::Active, Status::Blocked] {
+        for status in [Status::Draft, Status::Open, Status::Active] {
             assert_eq!(Status::from_text(status.as_str()), Some(status));
         }
+        let blocked = Status::Blocked(BlockedState::new());
+        assert_eq!(blocked.as_str(), "blocked");
+        assert!(Status::from_text("blocked").is_none());
         assert!(Status::from_text("terminal").is_none());
     }
 
@@ -241,9 +319,11 @@ mod tests {
     fn transitions_follow_the_shared_matrix() {
         let completed = Status::terminal(at(1), TerminalReason::Completed);
         let removed = Status::terminal(at(1), TerminalReason::Removed);
+        let blocked = Status::Blocked(BlockedState::new());
         assert!(Status::Draft.can_transition_to(&Status::Open));
         assert!(Status::Open.can_transition_to(&Status::Active));
-        assert!(Status::Active.can_transition_to(&Status::Blocked));
+        assert!(Status::Active.can_transition_to(&blocked));
+        assert!(blocked.can_transition_to(&blocked));
         assert!(Status::Active.can_transition_to(&completed));
         assert!(completed.can_transition_to(&Status::Active));
         assert!(removed.can_transition_to(&Status::Draft));

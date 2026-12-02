@@ -2,8 +2,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use repository_state_domain::{
-    ChangeAction, ContextTopic, LinkDomain, LinkType, Plan, PlanId, PlanMode, PlanStep, Revision,
-    Status, StepId, TerminalReason, Todo, TodoId, TopicId,
+    BlockReason, BlockedState, ChangeAction, ContextTopic, LinkDomain, LinkType, Plan, PlanId,
+    PlanMode, PlanStep, Revision, Status, StepId, TerminalReason, Todo, TodoId, TopicId,
 };
 
 use crate::archive::LegacyEvent;
@@ -128,6 +128,7 @@ pub fn map_todo(
     let updated_at = parse_time(&body.updated_at, &event.id)?;
     let completed_at = parse_opt_time(body.completed_at.as_deref(), &event.id)?;
     let removed_at = parse_opt_time(body.removed_at.as_deref(), &event.id)?;
+    let review_after = parse_opt_time(body.review_after.as_deref(), &event.id)?;
 
     let mut todo = Todo::new(TodoId::new(body.id), body.title, created_at);
     todo.revision = revision;
@@ -136,14 +137,14 @@ pub fn map_todo(
         completed_at,
         removed_at,
         updated_at,
+        body.blocking_reason.as_deref(),
+        review_after,
         &event.id,
     )?);
     todo.set_description(body.description);
     todo.set_owner(body.owner);
     todo.set_sort_order(body.order);
     todo.set_verification(body.verification);
-    todo.set_blocking_reason(body.blocking_reason);
-    todo.set_review_after(parse_opt_time(body.review_after.as_deref(), &event.id)?);
     todo.set_tags(body.tags);
 
     todo.meta.touch(updated_at);
@@ -200,12 +201,12 @@ pub fn map_plan(
         cancelled_at,
         removed_at,
         updated_at,
+        body.blocking_reason.as_deref(),
         &event.id,
     )?);
     plan.set_mode(plan_mode(body.mode.as_deref(), &event.id)?);
     plan.set_owner(body.owner);
     plan.set_tags(body.tags);
-    plan.set_blocking_reason(body.blocking_reason);
     plan.set_cancellation_reason(body.cancellation_reason);
     plan.set_verification(body.verification);
     plan.meta
@@ -330,12 +331,17 @@ fn todo_status(
     completed_at: Option<DateTime<Utc>>,
     removed_at: Option<DateTime<Utc>>,
     updated_at: DateTime<Utc>,
+    blocking_reason: Option<&str>,
+    review_after: Option<DateTime<Utc>>,
     event_id: &str,
 ) -> Result<Status, ImportError> {
     match value {
         "open" => Ok(Status::Open),
         "in_progress" => Ok(Status::Active),
-        "blocked" | "waiting" | "deferred" => Ok(Status::Blocked),
+        "blocked" | "waiting" | "deferred" => Ok(Status::Blocked(BlockedState {
+            reason: blocking_reason.map(|text| BlockReason::Text(text.to_owned())),
+            review_after,
+        })),
         "done" => Ok(Status::terminal(
             completed_at.unwrap_or(updated_at),
             TerminalReason::Completed,
@@ -361,7 +367,7 @@ fn context_status(
         "current" | "active" => Ok(Status::Active),
         "draft" => Ok(Status::Draft),
         "open" => Ok(Status::Open),
-        "blocked" => Ok(Status::Blocked),
+        "blocked" => Ok(Status::Blocked(BlockedState::new())),
         "completed" => Ok(Status::terminal(updated_at, TerminalReason::Completed)),
         "cancelled" => Ok(Status::terminal(updated_at, TerminalReason::Cancelled)),
         "removed" => Ok(Status::terminal(
@@ -381,13 +387,17 @@ fn plan_status(
     cancelled_at: Option<DateTime<Utc>>,
     removed_at: Option<DateTime<Utc>>,
     updated_at: DateTime<Utc>,
+    blocking_reason: Option<&str>,
     event_id: &str,
 ) -> Result<Status, ImportError> {
     match value {
         "draft" => Ok(Status::Draft),
         "open" => Ok(Status::Open),
         "active" => Ok(Status::Active),
-        "blocked" => Ok(Status::Blocked),
+        "blocked" => Ok(Status::Blocked(BlockedState {
+            reason: blocking_reason.map(|text| BlockReason::Text(text.to_owned())),
+            review_after: None,
+        })),
         "completed" => Ok(Status::terminal(
             completed_at.unwrap_or(updated_at),
             TerminalReason::Completed,
@@ -417,7 +427,7 @@ fn step_status(
         "pending" => Ok(Status::Draft),
         "open" => Ok(Status::Open),
         "in_progress" | "active" => Ok(Status::Active),
-        "blocked" => Ok(Status::Blocked),
+        "blocked" => Ok(Status::Blocked(BlockedState::new())),
         "completed" | "done" => Ok(Status::terminal(
             completed_at.unwrap_or(updated_at),
             TerminalReason::Completed,

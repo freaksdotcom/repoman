@@ -38,6 +38,8 @@ impl RecordFilter {
         if let Some(status) = &self.status
             && if status.is_terminal() {
                 !record.status().is_terminal()
+            } else if status.blocked_state().is_some() {
+                record.status().blocked_state().is_none()
             } else {
                 record.status() != status
             }
@@ -47,6 +49,9 @@ impl RecordFilter {
         if let Some(reason) = self.terminal_reason
             && record.status().terminal_reason() != Some(reason)
         {
+            return false;
+        }
+        if !self.matches_schedule(record.status().review_after()) {
             return false;
         }
         self.tags

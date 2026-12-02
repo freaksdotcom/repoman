@@ -114,8 +114,6 @@ pub struct Plan {
     pub steps: Vec<PlanStep>,
     /// Labels used for filtering and grouping.
     pub tags: Vec<String>,
-    /// Reason the plan is blocked.
-    pub blocking_reason: Option<String>,
     /// Reason the plan was cancelled.
     pub cancellation_reason: Option<String>,
     /// Evidence recorded when the plan is completed.
@@ -142,7 +140,6 @@ impl Plan {
             owner: None,
             steps: Vec::new(),
             tags: Vec::new(),
-            blocking_reason: None,
             cancellation_reason: None,
             verification: None,
         }
@@ -189,11 +186,6 @@ impl Plan {
     /// Returns a mutable step with `id`, if present.
     pub fn step_mut(&mut self, id: &StepId) -> Option<&mut PlanStep> {
         self.steps.iter_mut().find(|step| &step.meta.id == id)
-    }
-
-    /// Returns the blocking reason.
-    pub fn blocking_reason(&self) -> Option<&str> {
-        self.blocking_reason.as_deref()
     }
 
     /// Returns the cancellation reason.
@@ -248,11 +240,6 @@ impl Plan {
     pub fn remove_step(&mut self, id: &StepId) -> Option<PlanStep> {
         let index = self.steps.iter().position(|step| &step.meta.id == id)?;
         Some(self.steps.remove(index))
-    }
-
-    /// Sets the blocking reason.
-    pub fn set_blocking_reason(&mut self, blocking_reason: Option<String>) {
-        self.blocking_reason = blocking_reason;
     }
 
     /// Sets the cancellation reason.
@@ -363,7 +350,6 @@ mod tests {
         plan.set_status(Status::Active);
         plan.set_description("New description");
         plan.set_owner(Some("alice@example.com".to_owned()));
-        plan.set_blocking_reason(Some("blocked".to_owned()));
         plan.set_cancellation_reason(Some("cancelled".to_owned()));
         plan.set_verification(Some("verified".to_owned()));
         plan.set_tags(vec!["release".to_owned()]);
@@ -387,7 +373,6 @@ mod tests {
         assert_eq!(plan.meta.status, Status::Active);
         assert_eq!(plan.description(), "New description");
         assert_eq!(plan.owner(), Some("alice@example.com"));
-        assert_eq!(plan.blocking_reason(), Some("blocked"));
         assert_eq!(plan.cancellation_reason(), Some("cancelled"));
         assert_eq!(plan.verification(), Some("verified"));
         assert_eq!(plan.tags(), ["release"]);

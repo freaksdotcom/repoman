@@ -28,5 +28,5 @@ pub use meta::{
 };
 pub use plan::{Plan, PlanMode, PlanStep};
 pub use repository::Repository;
-pub use status::{Status, TerminalReason, TerminalState};
+pub use status::{BlockReason, BlockedState, Status, TerminalReason, TerminalState};
 pub use todo::Todo;
