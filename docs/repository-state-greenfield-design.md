@@ -713,6 +713,7 @@ writes reject it. Mutations accept `--expected-revision` and `--request-id`.
 
 ```text
 repository-state diag [--repo PATH] [--db PATH] [--json]
+repository-state repository list [--json]
 repository-state init
 repository-state bootstrap --owner OWNER [--changed-since CHANGE_ID]
 repository-state validate

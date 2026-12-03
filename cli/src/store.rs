@@ -19,6 +19,14 @@ pub struct ResolvedRepository {
 
 /// Opens an existing state database, returning the store and resolved path.
 pub fn open_existing(db: Option<PathBuf>) -> anyhow::Result<(SqliteStore, PathBuf)> {
+    let database_path = existing_database_path(db)?;
+    let store = SqliteStore::open(&database_path)
+        .with_context(|| format!("open database {}", database_path.display()))?;
+    Ok((store, database_path))
+}
+
+/// Resolves an existing state database path without opening it.
+pub fn existing_database_path(db: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     let database_path = match db {
         Some(path) => path,
         None => config::default_state_database_path()?,
@@ -29,9 +37,7 @@ pub fn open_existing(db: Option<PathBuf>) -> anyhow::Result<(SqliteStore, PathBu
             database_path.display()
         );
     }
-    let store = SqliteStore::open(&database_path)
-        .with_context(|| format!("open database {}", database_path.display()))?;
-    Ok((store, database_path))
+    Ok(database_path)
 }
 
 /// Resolves the repository key and shared checkout path for a CLI invocation.
