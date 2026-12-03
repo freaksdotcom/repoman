@@ -1,0 +1,237 @@
+# Semantic Search Remediation Brief
+
+Last updated: 2026-12-02
+Target: `main` at `160d8d3`
+Status: R1 implemented on 2026-12-02. R2 through R7 remain pending.
+
+## Purpose
+
+This brief turns the standalone review of the semantic index, embedding, rerank,
+and search paths into an implementation batch. The work is limited to the
+confirmed findings below. Do not fold in unrelated cleanup.
+
+Review evidence: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+and `cargo test --workspace` pass with 203 tests. The passing suite does not
+cover the failure modes listed here.
+
+## Decisions Required
+
+Resolve these before implementation. Each decision changes the shape of the fix.
+
+1. **Embedding identity scope.** The vector table and `vector_meta` are global,
+   but search does not validate them and a repository-local rebuild can update
+   them for only one repository. Recommendation: keep identity global, require
+   any model, dimension, normalization, or chunking change to rebuild every
+   repository, and fail search with `state-vector-model-mismatch` when the
+   configured query settings differ from `vector_meta`. Per-repository identity
+   would require metadata and search filtering per repository.
+2. **Result identity.** The design deduplicates per record. The code deduplicates
+   by `(domain, record_id, section_id)` in
+   `crates/store-sqlite/src/vector_index.rs`. Recommendation: confirm whether a
+   section anchor is a distinct result. If not, change the key to record identity
+   and update the design text.
+3. **Reindex failure semantics.** A failed `reindex --all-repos` must leave the
+   previous searchable index intact. Recommendation: finish all provider work
+   before touching the current vector rows, then swap the new rows in one
+   transaction. Staging tables are acceptable if the row volume makes an
+   in-memory collection unwise.
+
+## Required Changes
+
+### R1. Enforce one embedding configuration across the index
+
+Priority: high. Files: `crates/store-sqlite/src/index.rs`,
+`crates/store-sqlite/src/vector_index.rs`, `cli/src/vector_cli.rs`.
+
+Status: implemented. The store exposes `validate_query_embedding_config`, maps
+configuration drift to `state-vector-model-mismatch`, and maps missing index
+state to `state-vector-unavailable`.
+
+Current behavior: `reindex --repo X` checks only the vector dimension before
+rebuilding one repository, then writes model, normalization, and dimension to
+global `vector_meta`. Search embeds the query with the current config without
+reading that metadata. After a setting change, search can compare query vectors
+from one model against stored vectors from another.
+
+Required behavior:
+
+- For a rebuild with `all_scope == false`, require an all-repository rebuild when
+  any of model, dimension, normalization, or chunk size differs from
+  `vector_meta`.
+- For search, read `vector_meta` and compare model, dimension, and
+  normalization with the configured query embedder before embedding the query.
+  Return `state-vector-model-mismatch` on mismatch. Missing metadata or a
+  missing vector table should return `state-vector-unavailable`, not silently
+  search an empty index.
+- Keep the existing refusal for incremental indexing when configuration changed,
+  and update it to the same full comparison.
+
+Acceptance: a two-repository index built with model A rejects a model B search
+with `state-vector-model-mismatch`. A model B `reindex --repo X` is rejected
+unless `--all-repos` is supplied.
+
+### R2. Exclude current terminal and removed records regardless of indexed revision
+
+Priority: medium. Files: `crates/store-sqlite/src/vector_index.rs`.
+
+Current behavior: the status subquery matches the indexed `record_revision`.
+After a record becomes terminal or is removed, the chunk's old revision no
+longer matches, status resolves to `None`, and the default filter drops only
+`Some("terminal")`. The stale chunk is returned.
+
+Required behavior:
+
+- Resolve current status by repository and record ID, independent of the indexed
+  revision.
+- Treat a missing current row as removed. Exclude both removed and terminal
+  records unless terminal results are requested.
+- Compute `stale` from a revision mismatch, not from a missing status.
+
+Acceptance: index a record, then complete it. Default search excludes it and
+`stale` is still reported correctly. Repeat with removal.
+
+### R3. Recheck revisions inside the vector write transaction
+
+Priority: medium. Files: `crates/store-sqlite/src/index.rs`,
+`crates/store-sqlite/src/vector_index.rs`.
+
+Current behavior: candidates are captured before provider calls and written
+afterward without rereading current revisions. An edit during embedding is
+committed with the old revision. A removal can be followed by a write that
+reintroduces the removed content.
+
+Required behavior:
+
+- Before inserting a chunk, verify that the record still exists and its current
+  revision equals `candidate.record_revision`. Perform the check in the same
+  transaction as the vector write.
+- Skip changed or removed candidates and count them in `IndexSummary::stale`.
+  A run with skipped candidates is partial, not a complete index.
+
+Acceptance: an embedder that mutates a record during `embed` results in no
+vector for the old revision and `stale > 0`. An embedder that removes a record
+during `embed` does not restore the removed chunk.
+
+### R4. Make all-repository reindex atomic on failure
+
+Priority: medium. Files: `crates/store-sqlite/src/index.rs`,
+`crates/store-sqlite/src/vector_index.rs`.
+
+Current behavior: `recreate_vector_table` drops the global table before provider
+work starts. If embedding fails on a later repository, earlier repositories may
+be rebuilt, later repositories have no vectors, and the previous index is gone.
+
+Required behavior: no destructive change to the live vector table or metadata
+until every provider call succeeds. On failure, the previous index must remain
+searchable. On success, swap the complete new index atomically.
+
+Acceptance: an embedder that fails on the second repository leaves the prior
+search results unchanged. A later successful reindex replaces them.
+
+### R5. Reject duplicate embedding indexes
+
+Priority: medium. File: `crates/store-sqlite/src/embedder.rs`.
+
+Current behavior: response slots start empty, and provider items are assigned by
+index without duplicate detection. A response with the expected item count but a
+repeated index leaves an empty vector that is returned as valid.
+
+Required behavior: track seen indexes and reject a duplicate as
+`EmbedError::Response`. Reject any unfilled slot before returning the batch.
+
+Acceptance: a provider response with two items at index 0 is rejected, and no
+empty vector reaches storage.
+
+### R6. Reject partial reranker score sets
+
+Priority: low. File: `crates/store-sqlite/src/reranker.rs`.
+
+Current behavior: validation checks bounds and duplicates but not coverage. The
+request asks for `top_n = documents.len()`, so a partial response is malformed.
+Unscored candidates then sort behind scored ones and change the ranking.
+
+Required behavior: require exactly one score per requested document. Return
+`RerankError::Response` when coverage is incomplete.
+
+Acceptance: a reranker response missing one document index is rejected instead
+of producing a partially reordered result.
+
+### R7. Replace stale `--all` guidance
+
+Priority: low. Files: `crates/store-sqlite/src/index.rs`,
+`cli/src/vector_cli.rs`.
+
+Current behavior: user-facing messages recommend `reindex --all`, but the CLI
+accepts only the global `--all-repos` flag.
+
+Required behavior: every remediation message points to
+`repository-state --all-repos reindex`, and the `--repo` conflict message uses
+`--all-repos`.
+
+Acceptance: `rg` finds no user-facing `reindex --all` or `--all cannot` text.
+
+## Validation
+
+Run from the repository root:
+
+```text
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Add or update regression tests for each defect:
+
+| Test | Production defect it catches |
+| --- | --- |
+| `query_validation_rejects_a_different_vector_space` | Query embeddings from a different model than the stored index |
+| `local_rebuild_requires_all_repositories_after_config_change` | Mixed-model index after a one-repository rebuild |
+| `terminal_transition_after_index_is_excluded` | Terminal record leaking through the default filter |
+| `removed_record_after_index_is_excluded` | Removed record leaking through the default filter |
+| `changed_revision_is_skipped_during_write` | Embedding written for a revision changed during provider latency |
+| `failed_all_repo_reindex_preserves_previous_index` | Destructive reindex failure leaving no usable index |
+| `duplicate_embedding_indexes_are_rejected` | Empty vector accepted from malformed provider output |
+| `partial_reranker_scores_are_rejected` | Ranking change from incomplete reranker output |
+
+Each test must fail against the current code before the fix. Do not add tests
+that only assert a success path already covered by the suite.
+
+## Out Of Scope
+
+- An interprocess index lock. Concurrent `index` and `reindex` runs can still
+  interleave table replacement and metadata updates. Record it as follow-up work.
+- Post-KNN candidate underfill. Terminal chunks consume the candidate window, so
+  a request can return fewer than `--limit` eligible results.
+- Reranker request size limits. Maximum settings can produce a request near 8
+  MiB with no validation.
+- Per-chunk provider failure handling. `IndexSummary::failed` remains unused
+  because a provider failure aborts the run. Either implement retry accounting as
+  a separate change or document the field as reserved.
+- The missing `state-embedding-unavailable` mapping for CLI search failures.
+  Search calls the embedder directly and surfaces anyhow text instead of the
+  documented stable code.
+
+## Sequencing
+
+1. Resolve the three decisions and update the design document if behavior
+   changes.
+2. Land R1 with its mismatch test. It defines the configuration contract the
+   rest of the batch depends on.
+3. Land R2 and R3 together, since both change how current revisions drive search
+   and writes.
+4. Land R4 with the failure-path test.
+5. Land R5 through R7 as one small boundary-hardening change.
+6. Run the full validation block and reread the complete diff for unrelated
+   edits.
+
+## Documentation
+
+Update these design sections if the decisions change behavior:
+
+- `docs/repository-state-greenfield-design.md:502`: embedding error codes.
+- `docs/repository-state-greenfield-design.md:521`: revision recheck before
+  commit.
+- `docs/repository-state-greenfield-design.md:560`: result deduplication.
+- `docs/repository-state-greenfield-design.md:569`: default terminal exclusion.
+
+No external systems need updates for this batch.

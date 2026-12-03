@@ -9,7 +9,7 @@ use clap::{Args, Subcommand};
 use repository_state_domain::{LinkDomain, RepositoryKey};
 use repository_state_store::{ChunkAnchorId, EmbeddingConfig, RerankConfig, SemanticSearchHit};
 use repository_state_store_sqlite::{
-    Embedder, HttpEmbedder, HttpReranker, Reranker, SqliteStore, diagnostics,
+    Embedder, HttpEmbedder, HttpReranker, Reranker, SqliteStore, SqliteStoreError, diagnostics,
 };
 
 use crate::config;
@@ -139,15 +139,20 @@ pub fn run_search(
     let repositories = select_repositories(&store, &database_path, repo, all_repos)?;
     if args.refresh {
         let mut progress = std::io::stderr().lock();
-        store.index_repositories(
-            &repositories,
-            &embedding,
-            &embedder,
-            false,
-            all_repos,
-            &mut progress,
-        )?;
+        store
+            .index_repositories(
+                &repositories,
+                &embedding,
+                &embedder,
+                false,
+                all_repos,
+                &mut progress,
+            )
+            .map_err(state_error)?;
     }
+    store
+        .validate_query_embedding_config(&embedding)
+        .map_err(state_error)?;
     let query = embedder.embed(&[args.text()])?;
     let query = query
         .into_iter()
@@ -241,14 +246,16 @@ fn run_index_mode(
     let (mut store, database_path) = open_existing(db)?;
     let repositories = select_repositories(&store, &database_path, repo, all_repos)?;
     let mut progress = std::io::stderr().lock();
-    let summary = store.index_repositories(
-        &repositories,
-        &embedding,
-        &embedder,
-        rebuild,
-        all_repos,
-        &mut progress,
-    )?;
+    let summary = store
+        .index_repositories(
+            &repositories,
+            &embedding,
+            &embedder,
+            rebuild,
+            all_repos,
+            &mut progress,
+        )
+        .map_err(state_error)?;
     if json {
         write_stdout(&serde_json::to_string_pretty(&summary)?)
     } else {
@@ -262,6 +269,10 @@ fn run_index_mode(
 fn build_embedder(config: &EmbeddingConfig) -> anyhow::Result<HttpEmbedder> {
     let api_key = std::env::var("REPOSITORY_STATE_EMBEDDING_API_KEY").ok();
     HttpEmbedder::new(config, api_key).map_err(Into::into)
+}
+
+fn state_error(error: SqliteStoreError) -> anyhow::Error {
+    error.to_state_error().into()
 }
 
 fn build_reranker(config: &RerankConfig) -> anyhow::Result<HttpReranker> {

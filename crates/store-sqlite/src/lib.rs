@@ -56,6 +56,12 @@ pub enum SqliteStoreError {
     /// The embedding provider failed or returned an invalid response.
     #[error("embedding: {0}")]
     Embedding(#[from] EmbedError),
+    /// The configured embedding settings do not match the stored index.
+    #[error("vector configuration mismatch: {0}")]
+    VectorModelMismatch(String),
+    /// The vector index has not been initialized or its vector table is absent.
+    #[error("vector index unavailable: {0}")]
+    VectorUnavailable(String),
     /// A stored value failed domain validation.
     #[error("invalid record: {0}")]
     Invalid(String),
@@ -87,6 +93,8 @@ impl SqliteStoreError {
             },
             Self::Json(_) | Self::Time(_) | Self::Invalid(_) => StateErrorCode::StateInvalidRecord,
             Self::Embedding(_) => StateErrorCode::StateEmbeddingUnavailable,
+            Self::VectorModelMismatch(_) => StateErrorCode::StateVectorModelMismatch,
+            Self::VectorUnavailable(_) => StateErrorCode::StateVectorUnavailable,
             Self::Io(_) => StateErrorCode::StateStoreIo,
             Self::StaleRevision { .. } => StateErrorCode::StateStaleRevision,
             Self::InvalidTransition { .. } => StateErrorCode::StateInvalidTransition,
@@ -1787,6 +1795,12 @@ mod tests {
             to: "completed".to_owned(),
         };
         assert_eq!(error.state_code(), StateErrorCode::StateInvalidTransition);
+
+        let error = SqliteStoreError::VectorModelMismatch("changed".to_owned());
+        assert_eq!(error.state_code(), StateErrorCode::StateVectorModelMismatch);
+
+        let error = SqliteStoreError::VectorUnavailable("missing".to_owned());
+        assert_eq!(error.state_code(), StateErrorCode::StateVectorUnavailable);
     }
 
     #[test]

@@ -42,12 +42,11 @@ impl SqliteStore {
         let existing_metadata = self.vector_metadata()?;
         if rebuild {
             if !all_scope
-                && existing_metadata
-                    .as_ref()
-                    .is_some_and(|metadata| metadata.vector_dim != config.dimension)
+                && let Some(metadata) = &existing_metadata
+                && !metadata.matches_index_config(config)
             {
-                return Err(SqliteStoreError::Invalid(
-                    "embedding dimension change requires `repository-state reindex --all`"
+                return Err(SqliteStoreError::VectorModelMismatch(
+                    "embedding configuration change requires `repository-state --all-repos reindex`"
                         .to_owned(),
                 ));
             }
@@ -58,13 +57,11 @@ impl SqliteStore {
             }
         } else {
             if let Some(metadata) = &existing_metadata
-                && (metadata.embedding_model != config.model
-                    || metadata.vector_dim != config.dimension
-                    || metadata.normalize != config.normalize
-                    || metadata.chunk_max_bytes != config.chunk_max_bytes)
+                && !metadata.matches_index_config(config)
             {
-                return Err(SqliteStoreError::Invalid(
-                    "vector index configuration changed; run `repository-state reindex`".to_owned(),
+                return Err(SqliteStoreError::VectorModelMismatch(
+                    "vector index configuration changed; run `repository-state --all-repos reindex`"
+                        .to_owned(),
                 ));
             }
             self.ensure_vector_table(config.dimension.get())?;
@@ -218,6 +215,7 @@ fn chunk_key(
 mod tests {
     use super::*;
     use chrono::Utc;
+    use repository_state_domain::StateErrorCode;
     use repository_state_domain::{Todo, TodoId};
     use repository_state_store::{EmbeddingModel, RecordStore, VectorDimension};
 
@@ -226,6 +224,16 @@ mod tests {
     impl Embedder for FakeEmbedder {
         fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, crate::EmbedError> {
             Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect())
+        }
+    }
+
+    fn embedding_config() -> EmbeddingConfig {
+        EmbeddingConfig {
+            endpoint: "https://example.test/v1".to_owned(),
+            model: EmbeddingModel::new("model-a"),
+            dimension: VectorDimension::new(2).unwrap(),
+            normalize: true,
+            chunk_max_bytes: 4096,
         }
     }
 
@@ -275,5 +283,124 @@ mod tests {
             .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
             .unwrap();
         assert!(!hits.is_empty());
+    }
+
+    #[test]
+    fn incremental_index_rejects_any_configuration_change() {
+        let base = embedding_config();
+        let mut variants = Vec::new();
+
+        let mut changed = base.clone();
+        changed.model = EmbeddingModel::new("model-b");
+        variants.push(("model", changed));
+
+        let mut changed = base.clone();
+        changed.dimension = VectorDimension::new(3).unwrap();
+        variants.push(("dimension", changed));
+
+        let mut changed = base.clone();
+        changed.normalize = false;
+        variants.push(("normalization", changed));
+
+        let mut changed = base.clone();
+        changed.chunk_max_bytes = 2048;
+        variants.push(("chunk size", changed));
+
+        for (name, variant) in variants {
+            let mut store = SqliteStore::open_in_memory().unwrap();
+            let repository = RepositoryKey::new("repo1");
+            store
+                .save_todo(
+                    &repository,
+                    Todo::new(TodoId::new("t1"), "Title", Utc::now()),
+                    None,
+                )
+                .unwrap();
+            let mut progress = Vec::new();
+            store
+                .index_repositories(
+                    std::slice::from_ref(&repository),
+                    &base,
+                    &FakeEmbedder,
+                    false,
+                    false,
+                    &mut progress,
+                )
+                .unwrap();
+
+            let error = store
+                .index_repositories(
+                    std::slice::from_ref(&repository),
+                    &variant,
+                    &FakeEmbedder,
+                    false,
+                    false,
+                    &mut progress,
+                )
+                .unwrap_err();
+            assert!(
+                matches!(error, SqliteStoreError::VectorModelMismatch(_)),
+                "{name} change was not rejected: {error:?}"
+            );
+            assert_eq!(error.state_code(), StateErrorCode::StateVectorModelMismatch);
+        }
+    }
+
+    #[test]
+    fn local_rebuild_requires_all_repositories_after_config_change() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repo1 = RepositoryKey::new("repo1");
+        let repo2 = RepositoryKey::new("repo2");
+        for (repository, id) in [(&repo1, "t1"), (&repo2, "t2")] {
+            store
+                .save_todo(
+                    repository,
+                    Todo::new(TodoId::new(id), "Title", Utc::now()),
+                    None,
+                )
+                .unwrap();
+        }
+
+        let base = embedding_config();
+        let mut progress = Vec::new();
+        store
+            .index_repositories(
+                std::slice::from_ref(&repo1),
+                &base,
+                &FakeEmbedder,
+                false,
+                false,
+                &mut progress,
+            )
+            .unwrap();
+
+        let mut changed = base.clone();
+        changed.model = EmbeddingModel::new("model-b");
+        let error = store
+            .index_repositories(
+                std::slice::from_ref(&repo2),
+                &changed,
+                &FakeEmbedder,
+                true,
+                false,
+                &mut progress,
+            )
+            .unwrap_err();
+        assert!(matches!(error, SqliteStoreError::VectorModelMismatch(_)));
+
+        store
+            .index_repositories(
+                &[repo1, repo2],
+                &changed,
+                &FakeEmbedder,
+                true,
+                true,
+                &mut progress,
+            )
+            .unwrap();
+        assert_eq!(
+            store.vector_metadata().unwrap().unwrap().embedding_model,
+            EmbeddingModel::new("model-b")
+        );
     }
 }

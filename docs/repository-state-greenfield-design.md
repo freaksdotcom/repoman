@@ -515,6 +515,13 @@ max_document_bytes = 2048
 - A state mutation never calls the embedding provider.
 - `index` compares current snapshots and derived chunks with
   `embedding_chunks`, then embeds missing or stale chunks.
+- One embedding model, dimension, normalization, and chunk size apply to every
+  repository. A per-repository `reindex` is rejected with
+  `state-vector-model-mismatch` when any of those settings differs from
+  `vector_meta`; only `reindex --all-repos` may change them. `search` returns
+  the same code before embedding the query when model, dimension, or
+  normalization differs, and `state-vector-unavailable` when the index is not
+  initialized.
 - If a record revision changes but a chunk's text hash is unchanged, update its
   `record_revision` without re-embedding. Removed chunks and tombstones delete
   their mapping rows and vector rows on the next index run.

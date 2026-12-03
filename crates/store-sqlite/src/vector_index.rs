@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use repository_state_domain::{LinkDomain, RepositoryKey, Revision};
-use repository_state_store::{EmbeddingModel, VectorDimension, VectorStatus};
+use repository_state_store::{EmbeddingConfig, EmbeddingModel, VectorDimension, VectorStatus};
 use rusqlite::{TransactionBehavior, params};
 
 use crate::{SqliteStore, SqliteStoreError, format_time, parse_time};
@@ -23,6 +23,23 @@ pub struct VectorMetadata {
     pub normalize: bool,
     pub chunk_max_bytes: usize,
     pub index_generation: u64,
+}
+
+impl VectorMetadata {
+    /// Returns true when `config` describes the same index shape.
+    pub(crate) fn matches_index_config(&self, config: &EmbeddingConfig) -> bool {
+        self.embedding_model == config.model
+            && self.vector_dim == config.dimension
+            && self.normalize == config.normalize
+            && self.chunk_max_bytes == config.chunk_max_bytes
+    }
+
+    /// Returns true when `config` queries the same vector space as this index.
+    fn matches_query_config(&self, config: &EmbeddingConfig) -> bool {
+        self.embedding_model == config.model
+            && self.vector_dim == config.dimension
+            && self.normalize == config.normalize
+    }
 }
 
 /// One stored vector chunk.
@@ -92,6 +109,42 @@ impl SqliteStore {
             chunk_max_bytes,
             index_generation,
         }))
+    }
+
+    /// Checks that the configured query embedder matches the stored index.
+    ///
+    /// Model, dimension, and normalization select the vector space used by
+    /// search. Chunk size changes indexed content but not query vectors, so it
+    /// is enforced by [`SqliteStore::index_repositories`] instead. Returns
+    /// [`SqliteStoreError::VectorUnavailable`] before the first index run and
+    /// [`SqliteStoreError::VectorModelMismatch`] when the query would use a
+    /// different vector space.
+    pub fn validate_query_embedding_config(
+        &self,
+        config: &EmbeddingConfig,
+    ) -> Result<(), SqliteStoreError> {
+        let Some(metadata) = self.vector_metadata()? else {
+            return Err(SqliteStoreError::VectorUnavailable(
+                "vector index is not initialized; run `repository-state index`".to_owned(),
+            ));
+        };
+        if !self.vec_table_exists()? {
+            return Err(SqliteStoreError::VectorUnavailable(
+                "vector index table is missing; run `repository-state index`".to_owned(),
+            ));
+        }
+        if !metadata.matches_query_config(config) {
+            return Err(SqliteStoreError::VectorModelMismatch(format!(
+                "configured model {} dimension {} normalize {} does not match indexed model {} dimension {} normalize {}; run `repository-state --all-repos reindex`",
+                config.model.as_str(),
+                config.dimension.get(),
+                config.normalize,
+                metadata.embedding_model.as_str(),
+                metadata.vector_dim.get(),
+                metadata.normalize
+            )));
+        }
+        Ok(())
     }
 
     /// Returns index counts and metadata for diagnostics.
@@ -476,8 +529,45 @@ fn decode_vector(bytes: &[u8]) -> Result<Vec<f32>, SqliteStoreError> {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use repository_state_domain::{RepositoryKey, Status, TerminalReason, Todo, TodoId};
+    use repository_state_domain::{
+        RepositoryKey, StateErrorCode, Status, TerminalReason, Todo, TodoId,
+    };
     use repository_state_store::{RecordStore, VectorDimension};
+
+    fn query_config() -> EmbeddingConfig {
+        EmbeddingConfig {
+            endpoint: "https://example.test/v1".to_owned(),
+            model: EmbeddingModel::new("model-a"),
+            dimension: VectorDimension::new(2).unwrap(),
+            normalize: true,
+            chunk_max_bytes: 4096,
+        }
+    }
+
+    fn vector_metadata() -> VectorMetadata {
+        VectorMetadata {
+            embedding_model: EmbeddingModel::new("model-a"),
+            vector_dim: VectorDimension::new(2).unwrap(),
+            normalize: true,
+            chunk_max_bytes: 4096,
+            index_generation: 1,
+        }
+    }
+
+    fn stored_chunk() -> StoredVectorChunk {
+        StoredVectorChunk {
+            domain: LinkDomain::Todo,
+            record_id: "t1".to_owned(),
+            section_id: String::new(),
+            chunk_index: 0,
+            record_revision: Revision::FIRST,
+            content_sha256: "hash".to_owned(),
+            embedding_model: EmbeddingModel::new("model-a"),
+            vector: vec![1.0, 0.0],
+            text: "Title".to_owned(),
+            embedded_at: Utc::now(),
+        }
+    }
 
     #[test]
     fn vectors_round_trip_as_little_endian() {
@@ -588,5 +678,84 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn query_validation_requires_an_initialized_index() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let error = store
+            .validate_query_embedding_config(&query_config())
+            .unwrap_err();
+        assert!(matches!(error, SqliteStoreError::VectorUnavailable(_)));
+        assert_eq!(error.state_code(), StateErrorCode::StateVectorUnavailable);
+        assert!(
+            error
+                .to_state_error()
+                .to_string()
+                .starts_with("state-vector-unavailable:")
+        );
+    }
+
+    #[test]
+    fn query_validation_rejects_a_different_vector_space() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .replace_vectors(&repository, &vector_metadata(), &[stored_chunk()])
+            .unwrap();
+
+        store
+            .validate_query_embedding_config(&query_config())
+            .unwrap();
+
+        let mut chunk_only = query_config();
+        chunk_only.chunk_max_bytes = 2048;
+        store.validate_query_embedding_config(&chunk_only).unwrap();
+
+        let mut variants = Vec::new();
+        let mut changed = query_config();
+        changed.model = EmbeddingModel::new("model-b");
+        variants.push(("model", changed));
+
+        let mut changed = query_config();
+        changed.dimension = VectorDimension::new(3).unwrap();
+        variants.push(("dimension", changed));
+
+        let mut changed = query_config();
+        changed.normalize = false;
+        variants.push(("normalization", changed));
+
+        for (name, variant) in variants {
+            let error = store.validate_query_embedding_config(&variant).unwrap_err();
+            assert!(
+                matches!(error, SqliteStoreError::VectorModelMismatch(_)),
+                "{name} change was not rejected: {error:?}"
+            );
+            assert_eq!(error.state_code(), StateErrorCode::StateVectorModelMismatch);
+            assert!(
+                error
+                    .to_state_error()
+                    .to_string()
+                    .starts_with("state-vector-model-mismatch:")
+            );
+        }
+    }
+
+    #[test]
+    fn query_validation_requires_the_vector_table() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .replace_vectors(&repository, &vector_metadata(), &[stored_chunk()])
+            .unwrap();
+        store
+            .connection
+            .execute("DROP TABLE vec_chunks", [])
+            .unwrap();
+
+        let error = store
+            .validate_query_embedding_config(&query_config())
+            .unwrap_err();
+        assert!(matches!(error, SqliteStoreError::VectorUnavailable(_)));
     }
 }
