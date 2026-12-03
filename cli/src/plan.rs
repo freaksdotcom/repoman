@@ -1,5 +1,6 @@
 //! `repository-state plans` command.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -7,8 +8,8 @@ use anyhow::{anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use repository_state_domain::{
-    Link, Plan, PlanId, PlanMode, PlanStep, RecordInfo, RecordRef, RecordTags, RepositoryKey,
-    Status, StepId,
+    BlockReason, BlockedState, Link, Plan, PlanId, PlanMode, PlanStep, RecordInfo, RecordRef,
+    RecordTags, RepositoryKey, Status, StepId, Tags,
 };
 use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
@@ -28,24 +29,24 @@ pub enum PlanCommand {
     Show(ReadArgs),
     /// List plan summaries.
     List(ListArgs),
-    /// Add a plan. Not implemented yet.
-    Add(StubArgs),
-    /// Edit a plan. Not implemented yet.
-    Edit(StubArgs),
-    /// Start a plan. Not implemented yet.
-    Start(StubArgs),
-    /// Block a plan. Not implemented yet.
-    Block(StubArgs),
-    /// Resume a blocked plan. Not implemented yet.
-    Resume(StubArgs),
-    /// Cancel a plan. Not implemented yet.
-    Cancel(StubArgs),
-    /// Complete a plan. Not implemented yet.
-    Complete(StubArgs),
+    /// Add a plan.
+    Add(PlanAddArgs),
+    /// Edit a draft plan.
+    Edit(PlanEditArgs),
+    /// Start a draft explicit plan.
+    Start(PlanEventArgs),
+    /// Block an active plan.
+    Block(PlanBlockArgs),
+    /// Resume a blocked plan.
+    Resume(PlanEventArgs),
+    /// Cancel a live plan.
+    Cancel(PlanCancelArgs),
+    /// Complete an active plan.
+    Complete(PlanCompleteArgs),
     /// Remove a live plan.
     Remove(RemoveArgs),
-    /// Restore a removed plan. Not implemented yet.
-    Restore(StubArgs),
+    /// Restore a removed plan.
+    Restore(PlanEventArgs),
     /// Manage plan steps.
     Step(StepArgs),
 }
@@ -86,13 +87,6 @@ pub struct ListArgs {
     pub fields: Option<String>,
 }
 
-/// Arguments for commands that are parsed but not implemented yet.
-#[derive(Debug, Args)]
-pub struct StubArgs {
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub args: Vec<String>,
-}
-
 /// Arguments for `plans remove`.
 #[derive(Debug, Args)]
 pub struct RemoveArgs {
@@ -101,6 +95,87 @@ pub struct RemoveArgs {
     /// Confirm the removal.
     #[arg(long)]
     pub approved: bool,
+}
+
+/// Arguments for `plans add`.
+#[derive(Debug, Args)]
+pub struct PlanAddArgs {
+    /// Plan title.
+    pub title: String,
+    /// Exact plan ID.
+    #[arg(long = "id")]
+    pub plan_id: String,
+    /// Plan objective.
+    #[arg(long)]
+    pub objective: String,
+    /// Step management mode: explicit or dynamic.
+    #[arg(long, default_value = "explicit")]
+    pub mode: String,
+    /// Plan owner.
+    #[arg(long)]
+    pub owner: Option<String>,
+    /// Plan tag. Repeat for multiple tags.
+    #[arg(long = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
+    /// Initial step as STEP_ID DESCRIPTION. Repeat for multiple steps.
+    #[arg(long = "step", num_args = 2, value_names = ["STEP_ID", "DESCRIPTION"])]
+    pub steps: Vec<String>,
+}
+
+/// Arguments for `plans edit`.
+#[derive(Debug, Args)]
+pub struct PlanEditArgs {
+    /// Exact plan ID.
+    pub plan_id: String,
+    /// Replacement title.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Replacement objective.
+    #[arg(long)]
+    pub objective: Option<String>,
+    /// Replacement owner.
+    #[arg(long)]
+    pub owner: Option<String>,
+    /// Clear the owner.
+    #[arg(long)]
+    pub clear_owner: bool,
+}
+
+/// Arguments for plan commands that need only a plan ID.
+#[derive(Debug, Args)]
+pub struct PlanEventArgs {
+    /// Exact plan ID.
+    pub plan_id: String,
+}
+
+/// Arguments for `plans block`.
+#[derive(Debug, Args)]
+pub struct PlanBlockArgs {
+    /// Exact plan ID.
+    pub plan_id: String,
+    /// Reason the plan is blocked.
+    #[arg(long)]
+    pub reason: String,
+}
+
+/// Arguments for `plans cancel`.
+#[derive(Debug, Args)]
+pub struct PlanCancelArgs {
+    /// Exact plan ID.
+    pub plan_id: String,
+    /// Reason the plan is cancelled.
+    #[arg(long)]
+    pub reason: String,
+}
+
+/// Arguments for `plans complete`.
+#[derive(Debug, Args)]
+pub struct PlanCompleteArgs {
+    /// Exact plan ID.
+    pub plan_id: String,
+    /// Evidence that the plan is complete.
+    #[arg(long)]
+    pub verification: String,
 }
 
 /// Arguments for the nested `plans step` command.
@@ -210,26 +285,26 @@ pub fn run(
     all_repos: bool,
     command: Option<PlanCommand>,
 ) -> anyhow::Result<()> {
-    match command.unwrap_or(PlanCommand::List(ListArgs::default())) {
+    let command = command.unwrap_or(PlanCommand::List(ListArgs::default()));
+    if all_repos && !matches!(command, PlanCommand::List(_)) {
+        bail!("--all-repos is only supported by plans list");
+    }
+    match command {
         PlanCommand::List(args) => run_list(repo, db, json, all_repos, args),
         PlanCommand::Read(args) | PlanCommand::Show(args) => {
             run_read(repo, db, json, all_repos, args)
         }
-        PlanCommand::Add(_) => stub("add"),
-        PlanCommand::Edit(_) => stub("edit"),
-        PlanCommand::Start(_) => stub("start"),
-        PlanCommand::Block(_) => stub("block"),
-        PlanCommand::Resume(_) => stub("resume"),
-        PlanCommand::Cancel(_) => stub("cancel"),
-        PlanCommand::Complete(_) => stub("complete"),
+        PlanCommand::Add(args) => run_add(repo, db, json, args),
+        PlanCommand::Edit(args) => run_edit(repo, db, json, args),
+        PlanCommand::Start(args) => run_start(repo, db, json, args),
+        PlanCommand::Block(args) => run_block(repo, db, json, args),
+        PlanCommand::Resume(args) => run_resume(repo, db, json, args),
+        PlanCommand::Cancel(args) => run_cancel(repo, db, json, args),
+        PlanCommand::Complete(args) => run_complete(repo, db, json, args),
         PlanCommand::Remove(args) => run_remove(repo, db, json, args),
-        PlanCommand::Restore(_) => stub("restore"),
+        PlanCommand::Restore(args) => run_restore(repo, db, json, args),
         PlanCommand::Step(args) => run_step(repo, db, json, all_repos, args),
     }
-}
-
-fn stub(command: &str) -> anyhow::Result<()> {
-    bail!("plans {command} is not implemented yet")
 }
 
 fn run_list(
@@ -281,6 +356,362 @@ fn run_read(
     } else {
         write_stdout(&human_plan(&plan))
     }
+}
+
+fn run_add(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: PlanAddArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let plan = add_plan(&mut store, &repository_key, args)?;
+    write_plan_result(&store, &repository_key, &plan, json, "added")
+}
+
+fn run_edit(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: PlanEditArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let plan = edit_plan(&mut store, &repository_key, args)?;
+    write_plan_result(&store, &repository_key, &plan, json, "edited")
+}
+
+fn run_start(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: PlanEventArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let plan = start_plan(&mut store, &repository_key, &args.plan_id)?;
+    write_plan_result(&store, &repository_key, &plan, json, "started")
+}
+
+fn run_block(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: PlanBlockArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let plan = block_plan(&mut store, &repository_key, &args)?;
+    write_plan_result(&store, &repository_key, &plan, json, "blocked")
+}
+
+fn run_resume(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: PlanEventArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let plan = resume_plan(&mut store, &repository_key, &args.plan_id)?;
+    write_plan_result(&store, &repository_key, &plan, json, "resumed")
+}
+
+fn run_cancel(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: PlanCancelArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let plan = cancel_plan(&mut store, &repository_key, &args)?;
+    write_plan_result(&store, &repository_key, &plan, json, "cancelled")
+}
+
+fn run_complete(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: PlanCompleteArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let plan = complete_plan(&mut store, &repository_key, &args)?;
+    write_plan_result(&store, &repository_key, &plan, json, "completed")
+}
+
+fn run_restore(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: PlanEventArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let plan = restore_plan(&mut store, &repository_key, &args.plan_id)?;
+    write_plan_result(&store, &repository_key, &plan, json, "restored")
+}
+
+fn add_plan(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: PlanAddArgs,
+) -> anyhow::Result<Plan> {
+    validate_plan_id(&args.plan_id)?;
+    if store
+        .plan(repository, &PlanId::new(&args.plan_id))?
+        .is_some()
+    {
+        bail!("plan ID already exists: {}", args.plan_id);
+    }
+    let title = validate_plan_title(&args.title)?;
+    let objective = validate_objective(&args.objective)?;
+    let mode = PlanMode::from_text(&args.mode).ok_or_else(|| {
+        anyhow!(
+            "invalid plan mode {:?}; expected explicit or dynamic",
+            args.mode
+        )
+    })?;
+    let owner = plan_owner(args.owner.as_deref())?;
+    let tags = plan_tags(args.tags)?;
+    if !args.steps.len().is_multiple_of(2) {
+        bail!("--step requires STEP_ID and DESCRIPTION");
+    }
+    let now = Utc::now();
+    let mut plan = Plan::with_mode(PlanId::new(&args.plan_id), title, objective, mode, now);
+    plan.set_owner(owner);
+    plan.set_tags(tags);
+    if mode == PlanMode::Dynamic {
+        plan.set_status(Status::Active);
+        plan.set_started_at(Some(now));
+    }
+    let mut step_ids = HashSet::new();
+    for pair in args.steps.chunks_exact(2) {
+        let step_id = &pair[0];
+        validate_step_id(step_id)?;
+        if !step_ids.insert(step_id.clone()) {
+            bail!("step IDs must be unique: {step_id}");
+        }
+        let description = validate_step_description(&pair[1])?;
+        let title = derive_step_title(&description, step_id);
+        plan.add_step(PlanStep::new(StepId::new(step_id), title, description, now));
+    }
+    Ok(store.save_plan(repository, plan, None)?)
+}
+
+fn edit_plan(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: PlanEditArgs,
+) -> anyhow::Result<Plan> {
+    if args.title.is_none() && args.objective.is_none() && args.owner.is_none() && !args.clear_owner
+    {
+        bail!("edit requires at least one changed field");
+    }
+    let current = load_plan(store, repository, &args.plan_id, false)?;
+    if current.status() != &Status::Draft {
+        bail!("only draft plans can be edited");
+    }
+    let mut plan = current.clone();
+    if let Some(title) = args.title.as_deref() {
+        plan.set_title(validate_plan_title(title)?);
+    }
+    if let Some(objective) = args.objective.as_deref() {
+        plan.set_description(validate_objective(objective)?);
+    }
+    if let Some(owner) = args.owner.as_deref() {
+        plan.set_owner(plan_owner(Some(owner))?);
+    }
+    if args.clear_owner {
+        plan.set_owner(None);
+    }
+    if plan == current {
+        bail!("plan is unchanged: {}", args.plan_id);
+    }
+    plan.touch(Utc::now());
+    save_plan_checked(store, repository, plan)
+}
+
+fn start_plan(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    plan_id: &str,
+) -> anyhow::Result<Plan> {
+    let mut plan = load_plan(store, repository, plan_id, false)?;
+    if plan.mode() != PlanMode::Explicit || plan.status() != &Status::Draft {
+        bail!("only draft explicit plans can be started");
+    }
+    let now = Utc::now();
+    plan.set_status(Status::Active);
+    if plan.meta().started_at().is_none() {
+        plan.set_started_at(Some(now));
+    }
+    plan.touch(now);
+    save_plan_checked(store, repository, plan)
+}
+
+fn block_plan(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: &PlanBlockArgs,
+) -> anyhow::Result<Plan> {
+    let reason = args.reason.trim();
+    if reason.is_empty() {
+        bail!("reason must be a non-empty string");
+    }
+    let mut plan = load_plan(store, repository, &args.plan_id, false)?;
+    if plan.status() != &Status::Active {
+        bail!("only active plans can be blocked");
+    }
+    plan.set_status(Status::Blocked(BlockedState {
+        reason: Some(BlockReason::Text(reason.to_owned())),
+        review_after: None,
+    }));
+    plan.touch(Utc::now());
+    save_plan_checked(store, repository, plan)
+}
+
+fn resume_plan(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    plan_id: &str,
+) -> anyhow::Result<Plan> {
+    let mut plan = load_plan(store, repository, plan_id, false)?;
+    if plan.status().blocked_state().is_none() {
+        bail!("only blocked plans can be resumed");
+    }
+    plan.set_status(Status::Active);
+    plan.touch(Utc::now());
+    save_plan_checked(store, repository, plan)
+}
+
+fn cancel_plan(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: &PlanCancelArgs,
+) -> anyhow::Result<Plan> {
+    let reason = args.reason.trim();
+    if reason.is_empty() {
+        bail!("reason must be a non-empty string");
+    }
+    let mut plan = load_plan(store, repository, &args.plan_id, false)?;
+    if plan.status().is_terminal() {
+        bail!("only non-terminal plans can be cancelled");
+    }
+    plan.set_cancellation_reason(Some(reason.to_owned()));
+    plan.mark_cancelled(Utc::now());
+    save_plan_checked(store, repository, plan)
+}
+
+fn complete_plan(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: &PlanCompleteArgs,
+) -> anyhow::Result<Plan> {
+    let mut plan = load_plan(store, repository, &args.plan_id, false)?;
+    if plan.status() != &Status::Active {
+        bail!("only active plans can be completed");
+    }
+    if !plan.can_complete() {
+        let incomplete = plan
+            .steps()
+            .iter()
+            .filter(|step| !step.status().is_removed() && !step.status().is_completed())
+            .map(|step| step.id().as_str())
+            .collect::<Vec<_>>();
+        bail!("plan has incomplete steps: {}", incomplete.join(", "));
+    }
+    let verification = args.verification.trim();
+    if verification.is_empty() {
+        bail!("verification must be a non-empty string");
+    }
+    plan.set_verification(Some(verification.to_owned()));
+    plan.mark_completed(Utc::now());
+    save_plan_checked(store, repository, plan)
+}
+
+fn restore_plan(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    plan_id: &str,
+) -> anyhow::Result<Plan> {
+    let mut plan = store
+        .plan(repository, &PlanId::new(plan_id))?
+        .ok_or_else(|| anyhow!("plan not found: {plan_id}"))?;
+    if !plan.status().is_removed() {
+        bail!("only removed plans can be restored");
+    }
+    let now = Utc::now();
+    let status = if plan.mode() == PlanMode::Explicit && plan.meta().started_at().is_none() {
+        Status::Draft
+    } else {
+        if plan.meta().started_at().is_none() {
+            plan.set_started_at(Some(now));
+        }
+        Status::Active
+    };
+    plan.set_cancellation_reason(None);
+    plan.set_verification(None);
+    plan.set_status(status);
+    plan.touch(now);
+    save_plan_checked(store, repository, plan)
+}
+
+fn validate_plan_id(value: &str) -> anyhow::Result<()> {
+    let bytes = value.as_bytes();
+    let valid = (1..=64).contains(&bytes.len())
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-');
+    if valid {
+        Ok(())
+    } else {
+        bail!("plan ID must contain 1-64 lowercase letters, digits, or internal hyphens")
+    }
+}
+
+fn validate_plan_title(value: &str) -> anyhow::Result<String> {
+    let value = value.trim();
+    if !(1..=200).contains(&value.chars().count()) {
+        bail!("title must contain 1-200 characters");
+    }
+    Ok(value.to_owned())
+}
+
+fn validate_objective(value: &str) -> anyhow::Result<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        bail!("objective must be non-empty");
+    }
+    if value.len() > 4 * 1024 {
+        bail!("objective must contain at most 4 KiB");
+    }
+    Ok(value.to_owned())
+}
+
+fn plan_owner(value: Option<&str>) -> anyhow::Result<Option<String>> {
+    match value {
+        Some(value) => {
+            let value = value.trim();
+            if value.is_empty() {
+                bail!("owner must be a non-empty string or --clear-owner");
+            }
+            Ok(Some(value.to_owned()))
+        }
+        None => Ok(None),
+    }
+}
+
+fn plan_tags(tags: Vec<String>) -> anyhow::Result<Tags> {
+    let tags = Tags::try_from(tags)?;
+    if tags.len() > 32 {
+        bail!("a plan may carry at most 32 tags");
+    }
+    Ok(tags)
 }
 
 fn run_remove(
@@ -1113,6 +1544,42 @@ mod tests {
         }
     }
 
+    fn plan_add_args(plan_id: &str, mode: &str, steps: &[(&str, &str)]) -> PlanAddArgs {
+        PlanAddArgs {
+            title: "Plan title".to_owned(),
+            plan_id: plan_id.to_owned(),
+            objective: "Objective".to_owned(),
+            mode: mode.to_owned(),
+            owner: None,
+            tags: Vec::new(),
+            steps: steps
+                .iter()
+                .flat_map(|(id, description)| [(*id).to_owned(), (*description).to_owned()])
+                .collect(),
+        }
+    }
+
+    fn plan_block_args(plan_id: &str, reason: &str) -> PlanBlockArgs {
+        PlanBlockArgs {
+            plan_id: plan_id.to_owned(),
+            reason: reason.to_owned(),
+        }
+    }
+
+    fn plan_cancel_args(plan_id: &str, reason: &str) -> PlanCancelArgs {
+        PlanCancelArgs {
+            plan_id: plan_id.to_owned(),
+            reason: reason.to_owned(),
+        }
+    }
+
+    fn plan_complete_args(plan_id: &str, verification: &str) -> PlanCompleteArgs {
+        PlanCompleteArgs {
+            plan_id: plan_id.to_owned(),
+            verification: verification.to_owned(),
+        }
+    }
+
     fn step_add_args(plan_id: &str, step_id: &str, description: &str) -> StepAddArgs {
         StepAddArgs {
             plan_id: plan_id.to_owned(),
@@ -1442,5 +1909,150 @@ mod tests {
         let plan = step_edit(&mut store, &repository, clear).unwrap();
         assert_eq!(plan.step(&StepId::new("s1")).unwrap().verification(), None);
         assert!(step_edit(&mut store, &repository, step_edit_args("p1", "s1")).is_err());
+    }
+
+    #[test]
+    fn add_plan_creates_explicit_draft_with_steps_and_tags() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let mut args = plan_add_args("p1", "explicit", &[("s1", "First"), ("s2", "Second")]);
+        args.owner = Some("alice".to_owned());
+        args.tags = vec!["Release Plan".to_owned()];
+        let plan = add_plan(&mut store, &repository, args).unwrap();
+        assert_eq!(plan.status(), &Status::Draft);
+        assert_eq!(plan.mode(), PlanMode::Explicit);
+        assert_eq!(plan.owner(), Some("alice"));
+        assert_eq!(
+            plan.tags().iter().map(String::as_str).collect::<Vec<_>>(),
+            ["release-plan"]
+        );
+        assert_eq!(
+            plan.steps()
+                .iter()
+                .map(|step| step.id().as_str())
+                .collect::<Vec<_>>(),
+            ["s1", "s2"]
+        );
+    }
+
+    #[test]
+    fn dynamic_plan_starts_active() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let plan = add_plan(&mut store, &repository, plan_add_args("p1", "dynamic", &[])).unwrap();
+        assert_eq!(plan.status(), &Status::Active);
+        assert!(plan.meta().started_at().is_some());
+    }
+
+    #[test]
+    fn edit_plan_requires_draft_and_updates_fields() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        add_plan(
+            &mut store,
+            &repository,
+            plan_add_args("p1", "explicit", &[]),
+        )
+        .unwrap();
+        let plan = edit_plan(
+            &mut store,
+            &repository,
+            PlanEditArgs {
+                plan_id: "p1".to_owned(),
+                title: Some("New title".to_owned()),
+                objective: Some("New objective".to_owned()),
+                owner: Some("bob".to_owned()),
+                clear_owner: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.title(), "New title");
+        assert_eq!(plan.description(), "New objective");
+        assert_eq!(plan.owner(), Some("bob"));
+
+        start_plan(&mut store, &repository, "p1").unwrap();
+        assert!(
+            edit_plan(
+                &mut store,
+                &repository,
+                PlanEditArgs {
+                    plan_id: "p1".to_owned(),
+                    title: Some("Again".to_owned()),
+                    objective: None,
+                    owner: None,
+                    clear_owner: false,
+                },
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn plan_lifecycle_start_block_resume_and_cancel() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        add_plan(
+            &mut store,
+            &repository,
+            plan_add_args("p1", "explicit", &[]),
+        )
+        .unwrap();
+
+        let plan = start_plan(&mut store, &repository, "p1").unwrap();
+        assert_eq!(plan.status(), &Status::Active);
+        let plan = block_plan(
+            &mut store,
+            &repository,
+            &plan_block_args("p1", "waiting on dependency"),
+        )
+        .unwrap();
+        assert!(plan.status().blocked_state().is_some());
+        let plan = resume_plan(&mut store, &repository, "p1").unwrap();
+        assert_eq!(plan.status(), &Status::Active);
+        let plan = cancel_plan(
+            &mut store,
+            &repository,
+            &plan_cancel_args("p1", "not needed"),
+        )
+        .unwrap();
+        assert!(plan.status().is_cancelled());
+        assert_eq!(plan.cancellation_reason(), Some("not needed"));
+    }
+
+    #[test]
+    fn complete_and_restore_plan_follow_step_and_status_rules() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        add_plan(
+            &mut store,
+            &repository,
+            plan_add_args("p1", "explicit", &[("s1", "First")]),
+        )
+        .unwrap();
+        start_plan(&mut store, &repository, "p1").unwrap();
+        assert!(complete_plan(&mut store, &repository, &plan_complete_args("p1", "done")).is_err());
+        step_skip(
+            &mut store,
+            &repository,
+            step_complete_args("p1", "s1", Some("not needed")),
+        )
+        .unwrap();
+        let plan =
+            complete_plan(&mut store, &repository, &plan_complete_args("p1", "done")).unwrap();
+        assert!(plan.status().is_completed());
+
+        let removed = remove_plan(&mut store, &repository, &remove_args("p1", true));
+        assert!(removed.is_err());
+
+        let draft = add_plan(
+            &mut store,
+            &repository,
+            plan_add_args("p2", "explicit", &[]),
+        )
+        .unwrap();
+        assert_eq!(draft.status(), &Status::Draft);
+        remove_plan(&mut store, &repository, &remove_args("p2", true)).unwrap();
+        let restored = restore_plan(&mut store, &repository, "p2").unwrap();
+        assert_eq!(restored.status(), &Status::Draft);
     }
 }
