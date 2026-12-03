@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use repository_state_domain::{
@@ -13,9 +13,8 @@ use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
 use serde::Serialize;
 
-use crate::config;
 use crate::output::write_stdout;
-use crate::repository;
+use crate::store::{open_existing, resolve_repository_key};
 
 const STATUS_VALUES: &str =
     "draft, open, active, in_progress, blocked, completed, done, cancelled, removed, skipped, all";
@@ -145,7 +144,7 @@ fn run_list(
     if args.status.iter().any(|status| status == "all") && args.status.len() > 1 {
         bail!("--status all cannot be combined with other statuses");
     }
-    let (store, database_path) = open_store(db)?;
+    let (store, database_path) = open_existing(db)?;
     let entries = load_entries(&store, &database_path, repo, all_repos)?;
     let entries = filter_entries(entries, &args);
     let entries = limit_entries(sort_entries(entries), args.limit);
@@ -167,7 +166,7 @@ fn run_read(
     if all_repos {
         bail!("--all-repos cannot be used with an exact plan read");
     }
-    let (store, _) = open_store(db)?;
+    let (store, _) = open_existing(db)?;
     let repository_key = resolve_repository_key(repo)?;
     let plan = load_plan(&store, &repository_key, &args.plan_id, args.include_removed)?;
     let links = store.links_from(&repository_key, &RecordRef::plan(plan.id()))?;
@@ -178,35 +177,6 @@ fn run_read(
     } else {
         write_stdout(&human_plan(&plan))
     }
-}
-
-fn open_store(db: Option<PathBuf>) -> anyhow::Result<(SqliteStore, PathBuf)> {
-    let database_path = match db {
-        Some(path) => path,
-        None => config::default_state_database_path()?,
-    };
-    if !database_path.exists() {
-        bail!(
-            "database does not exist at {}; run repository-state init",
-            database_path.display()
-        );
-    }
-    let store = SqliteStore::open(&database_path)
-        .with_context(|| format!("open database {}", database_path.display()))?;
-    Ok((store, database_path))
-}
-
-fn resolve_repository_key(repo: Option<PathBuf>) -> anyhow::Result<RepositoryKey> {
-    let start = repo
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let diagnostics = repository::diagnose_local_repository(&start);
-    diagnostics.repository_key.ok_or_else(|| {
-        anyhow!(
-            "could not resolve repository key: {}",
-            diagnostics.error.as_deref().unwrap_or("unknown error")
-        )
-    })
 }
 
 fn load_plan(

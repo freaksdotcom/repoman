@@ -7,4 +7,5 @@ pub mod diag;
 pub mod output;
 pub mod plan;
 pub mod repository;
+pub mod store;
 pub mod todo;

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use repository_state_domain::{
@@ -15,9 +15,8 @@ use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
 use serde::Serialize;
 
-use crate::config;
 use crate::output::write_stdout;
-use crate::repository;
+use crate::store::{open_existing, resolve_repository_key};
 
 const RECOMMENDED_CONTENT_BYTES: usize = 32 * 1024; // 32 KiB
 const HEADINGLESS_WARNING_BYTES: usize = 4 * 1024; // 4 KiB
@@ -137,7 +136,7 @@ fn run_list(
     if args.cursor.is_some() || args.fields.is_some() {
         bail!("--cursor and --fields are not implemented yet");
     }
-    let (store, database_path) = open_store(db)?;
+    let (store, database_path) = open_existing(db)?;
     let entries = load_entries(&store, &database_path, repo, all_repos, &args)?;
     let entries = limit_entries(sort_entries(entries), args.limit);
     if json {
@@ -146,22 +145,6 @@ fn run_list(
         write_stdout(&human_list(&entries, all_repos))?;
     }
     Ok(())
-}
-
-fn open_store(db: Option<PathBuf>) -> anyhow::Result<(SqliteStore, PathBuf)> {
-    let database_path = match db {
-        Some(path) => path,
-        None => config::default_state_database_path()?,
-    };
-    if !database_path.exists() {
-        bail!(
-            "database does not exist at {}; run repository-state init",
-            database_path.display()
-        );
-    }
-    let store = SqliteStore::open(&database_path)
-        .with_context(|| format!("open database {}", database_path.display()))?;
-    Ok((store, database_path))
 }
 
 fn run_read(
@@ -177,7 +160,7 @@ fn run_read(
     if args.section.is_some() && args.topic_id.len() != 1 {
         bail!("--section requires exactly one context topic");
     }
-    let (store, _) = open_store(db)?;
+    let (store, _) = open_existing(db)?;
     let repository_key = resolve_repository_key(repo)?;
     if let Some(section_id) = args.section.as_deref() {
         let topic = load_topic(
@@ -235,7 +218,7 @@ fn run_inspect(
     if all_repos {
         bail!("--all-repos cannot be used with context inspect");
     }
-    let (store, _) = open_store(db)?;
+    let (store, _) = open_existing(db)?;
     let repository_key = resolve_repository_key(repo)?;
     let topic = load_topic(
         &store,
@@ -257,7 +240,7 @@ fn run_sections(
     if all_repos {
         bail!("--all-repos cannot be used with context sections");
     }
-    let (store, _) = open_store(db)?;
+    let (store, _) = open_existing(db)?;
     let repository_key = resolve_repository_key(repo)?;
     let topic = load_topic(
         &store,
@@ -342,19 +325,6 @@ fn normalized_tag(tag: &str) -> anyhow::Result<String> {
         .next()
         .cloned()
         .ok_or_else(|| anyhow!("tag must contain at least one character"))
-}
-
-fn resolve_repository_key(repo: Option<PathBuf>) -> anyhow::Result<RepositoryKey> {
-    let start = repo
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let diagnostics = repository::diagnose_local_repository(&start);
-    diagnostics.repository_key.ok_or_else(|| {
-        anyhow!(
-            "could not resolve repository key: {}",
-            diagnostics.error.as_deref().unwrap_or("unknown error")
-        )
-    })
 }
 
 fn sort_entries(mut entries: Vec<Entry>) -> Vec<Entry> {

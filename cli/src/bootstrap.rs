@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::bail;
 use chrono::{DateTime, Utc};
 use clap::Args;
 use repository_state_domain::{ContextTopic, Plan, RecordInfo, RepositoryKey, Status, Todo};
@@ -10,11 +10,10 @@ use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::SqliteStore;
 use serde::Serialize;
 
-use crate::config;
 use crate::context::{catalog_headings, topic_abstract, topic_warnings};
 use crate::output::write_stdout;
 use crate::plan::{current_step_ids, plan_status_label};
-use crate::repository;
+use crate::store::{open_existing, resolve_repository};
 use crate::todo::legacy_status;
 
 const ACTIONABLE_LIMIT: usize = 8;
@@ -131,8 +130,10 @@ pub fn run(
         }
         None => None,
     };
-    let (store, _) = open_store(db)?;
-    let (repository_key, root) = resolve_repository(repo)?;
+    let (store, _) = open_existing(db)?;
+    let resolved = resolve_repository(repo)?;
+    let repository_key = resolved.key;
+    let root = resolved.root;
     let change_id = store.change_cursor()?.unwrap_or(0);
     if let Some(changed_since) = args.changed_since {
         if changed_since < 0 {
@@ -162,40 +163,6 @@ pub fn run(
         build_report(&store, &repository_key, owner, scope, change_id)?
     };
     write_stdout(&serde_json::to_string_pretty(&report)?)
-}
-
-fn open_store(db: Option<PathBuf>) -> anyhow::Result<(SqliteStore, PathBuf)> {
-    let database_path = match db {
-        Some(path) => path,
-        None => config::default_state_database_path()?,
-    };
-    if !database_path.exists() {
-        bail!(
-            "database does not exist at {}; run repository-state init",
-            database_path.display()
-        );
-    }
-    let store = SqliteStore::open(&database_path)
-        .with_context(|| format!("open database {}", database_path.display()))?;
-    Ok((store, database_path))
-}
-
-fn resolve_repository(repo: Option<PathBuf>) -> anyhow::Result<(RepositoryKey, PathBuf)> {
-    let start = repo
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let diagnostics = repository::diagnose_local_repository(&start);
-    let key = diagnostics.repository_key.ok_or_else(|| {
-        anyhow!(
-            "could not resolve repository key: {}",
-            diagnostics.error.as_deref().unwrap_or("unknown error")
-        )
-    })?;
-    let root = diagnostics
-        .identity_path
-        .or(diagnostics.canonical_start)
-        .unwrap_or(start);
-    Ok((key, root))
 }
 
 fn build_report(

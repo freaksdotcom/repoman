@@ -13,9 +13,8 @@ use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
 use serde::Serialize;
 
-use crate::config;
 use crate::output::write_stdout;
-use crate::repository;
+use crate::store::{open_existing, resolve_repository_key};
 
 const STATUS_VALUES: &str = "draft, open, active, in_progress, blocked, waiting, deferred, completed, done, cancelled, removed, skipped, all";
 
@@ -183,18 +182,7 @@ fn run_read(
         None => Utc::now(),
     };
 
-    let database_path = match db {
-        Some(path) => path,
-        None => config::default_state_database_path()?,
-    };
-    if !database_path.exists() {
-        bail!(
-            "database does not exist at {}; run repository-state init",
-            database_path.display()
-        );
-    }
-    let store = SqliteStore::open(&database_path)
-        .with_context(|| format!("open database {}", database_path.display()))?;
+    let (store, database_path) = open_existing(db)?;
 
     if let Some(task_id) = args.task_id.as_deref() {
         if all_repos {
@@ -224,19 +212,8 @@ fn run_add(
     json: bool,
     args: AddArgs,
 ) -> anyhow::Result<()> {
-    let database_path = match db {
-        Some(path) => path,
-        None => config::default_state_database_path()?,
-    };
-    if !database_path.exists() {
-        bail!(
-            "database does not exist at {}; run repository-state init",
-            database_path.display()
-        );
-    }
+    let (mut store, _) = open_existing(db)?;
     let repository_key = resolve_repository_key(repo)?;
-    let mut store = SqliteStore::open(&database_path)
-        .with_context(|| format!("open database {}", database_path.display()))?;
     let todo = create_todo(&mut store, &repository_key, args)?;
     if json {
         write_stdout(&serde_json::to_string_pretty(&todo_record(&todo, None))?)?;
@@ -381,19 +358,6 @@ fn parse_due_by_with(value: &str, now: DateTime<Utc>) -> anyhow::Result<DateTime
                 )
             }),
     }
-}
-
-fn resolve_repository_key(repo: Option<PathBuf>) -> anyhow::Result<RepositoryKey> {
-    let start = repo
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let diagnostics = repository::diagnose_local_repository(&start);
-    diagnostics.repository_key.ok_or_else(|| {
-        anyhow!(
-            "could not resolve repository key: {}",
-            diagnostics.error.as_deref().unwrap_or("unknown error")
-        )
-    })
 }
 
 fn load_entries(
