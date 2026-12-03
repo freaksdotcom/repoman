@@ -272,7 +272,7 @@ mod tests {
         assert_eq!(second.embedded, 0);
         assert_eq!(second.reused, first.embedded);
         let hits = store
-            .search_vectors(&repository, &[1.0, 0.0], 5, None)
+            .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
             .unwrap();
         assert!(!hits.is_empty());
     }

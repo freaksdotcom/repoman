@@ -240,9 +240,16 @@ snapshots that have no legacy event.
   OpenAI-compatible HTTP provider and a deterministic fake provider for tests.
 - Send the configured embedding dimension as the provider `dimensions` request
   field and validate the returned vector width against it.
+- Add an optional `[reranker]` configuration with endpoint, model, and candidate
+  count. With `search --rerank`, over-fetch vector candidates, rerank full chunk
+  text up to a configurable byte cap, and truncate to the requested result count.
 - Add chunking for todos, context sections, and plans. Split sections longer
   than 4 KiB at paragraph boundaries.
 - Implement `index`, `reindex`, `search`, and `vector status`.
+- Add `search --include-text` for callers that need the full matched chunk.
+- Exclude terminal records from search by default and add `search --terminal`
+  for completed, cancelled, and removed records. Add
+  `[search].include_terminal` config default and `--noterminal` override.
 - Keep chunk generation and repository indexing in `SqliteStore`; the CLI
   selects repository scope and renders progress.
 - Keep embedding calls outside state write transactions. Recheck the record

@@ -1,12 +1,16 @@
 //! Embedding index, vector status, and semantic search commands.
 
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand};
 use repository_state_domain::{LinkDomain, RepositoryKey};
-use repository_state_store::{ChunkAnchorId, EmbeddingConfig, SemanticSearchHit};
-use repository_state_store_sqlite::{Embedder, HttpEmbedder, SqliteStore, diagnostics};
+use repository_state_store::{ChunkAnchorId, EmbeddingConfig, RerankConfig, SemanticSearchHit};
+use repository_state_store_sqlite::{
+    Embedder, HttpEmbedder, HttpReranker, Reranker, SqliteStore, diagnostics,
+};
 
 use crate::config;
 use crate::output::write_stdout;
@@ -42,6 +46,18 @@ pub struct SearchArgs {
     /// Run an incremental index before searching.
     #[arg(long)]
     pub refresh: bool,
+    /// Rerank vector candidates with the configured reranker.
+    #[arg(long)]
+    pub rerank: bool,
+    /// Include the full matched chunk text in results.
+    #[arg(long)]
+    pub include_text: bool,
+    /// Include records in terminal states.
+    #[arg(long, conflicts_with = "noterminal")]
+    pub terminal: bool,
+    /// Exclude records in terminal states, overriding the config default.
+    #[arg(long, conflicts_with = "terminal")]
+    pub noterminal: bool,
 }
 
 /// Arguments for the nested `vector` command.
@@ -118,7 +134,25 @@ pub fn run_search(
         .embedding_config()
         .map_err(|error| anyhow!("state-embedding-unconfigured: {error}"))?
         .ok_or_else(|| anyhow!("state-embedding-unconfigured: embedding is not configured"))?;
+    let reranker_config = if args.rerank {
+        Some(
+            config
+                .reranker_config()
+                .map_err(|error| anyhow!("state-reranker-unconfigured: {error}"))?
+                .ok_or_else(|| {
+                    anyhow!("state-reranker-unconfigured: reranker is not configured")
+                })?,
+        )
+    } else {
+        None
+    };
     let embedder = build_embedder(&embedding)?;
+    let reranker = reranker_config.as_ref().map(build_reranker).transpose()?;
+    let include_terminal = if args.noterminal {
+        false
+    } else {
+        args.terminal || config.search.include_terminal
+    };
     let (mut store, database_path) = open_existing(db)?;
     let repositories = select_repositories(&store, &database_path, repo, all_repos)?;
     if args.refresh {
@@ -137,25 +171,62 @@ pub fn run_search(
         .into_iter()
         .next()
         .ok_or_else(|| anyhow!("embedding provider returned no query vector"))?;
-    let mut hits = Vec::new();
+    let candidate_limit = reranker_config
+        .as_ref()
+        .map_or(args.limit, |config| config.candidates.max(args.limit));
+    let mut candidates = Vec::new();
     for repository in &repositories {
-        for hit in store.search_vectors(repository, &query, args.limit, domain)? {
+        for hit in store.search_vectors(
+            repository,
+            &query,
+            candidate_limit,
+            domain,
+            include_terminal,
+        )? {
             let title = first_line(&hit.text);
-            hits.push(SemanticSearchHit {
+            let snippet = snippet(&hit.text);
+            let matched_text = args.include_text.then(|| hit.text.clone());
+            let text = hit.text;
+            let search_hit = SemanticSearchHit {
                 repository: repository.clone(),
                 domain: hit.domain,
                 record_id: hit.record_id,
                 section_id: hit.section_id.map(ChunkAnchorId::new),
                 revision: hit.record_revision,
                 distance: hit.distance,
+                rerank_score: None,
                 title,
-                snippet: snippet(&hit.text),
+                snippet,
+                text: matched_text,
                 stale: hit.stale,
-            });
+            };
+            candidates.push((search_hit, text));
         }
     }
-    hits.sort_by(|left, right| left.distance.total_cmp(&right.distance));
-    hits.truncate(args.limit);
+    if let Some(reranker) = &reranker {
+        candidates.sort_by(|(left, _), (right, _)| left.distance.total_cmp(&right.distance));
+        candidates.truncate(candidate_limit);
+        let documents = candidates
+            .iter()
+            .map(|(_, text)| text.clone())
+            .collect::<Vec<_>>();
+        let scores = reranker
+            .rerank(&args.query, &documents)
+            .map_err(|error| anyhow!("state-reranker-unavailable: {error}"))?;
+        let scores = scores
+            .into_iter()
+            .map(|score| (score.index, score.score))
+            .collect::<HashMap<_, _>>();
+        for (index, (hit, _)) in candidates.iter_mut().enumerate() {
+            hit.rerank_score = scores.get(&index).copied();
+        }
+    }
+    sort_candidates(&mut candidates);
+    candidates.truncate(args.limit);
+    let hits = candidates
+        .into_iter()
+        .map(|(hit, _)| hit)
+        .collect::<Vec<_>>();
     if json {
         write_stdout(&serde_json::to_string_pretty(&hits)?)
     } else {
@@ -209,6 +280,24 @@ fn run_index_mode(
 fn build_embedder(config: &EmbeddingConfig) -> anyhow::Result<HttpEmbedder> {
     let api_key = std::env::var("REPOSITORY_STATE_EMBEDDING_API_KEY").ok();
     HttpEmbedder::new(config, api_key).map_err(Into::into)
+}
+
+fn build_reranker(config: &RerankConfig) -> anyhow::Result<HttpReranker> {
+    let api_key = std::env::var("REPOSITORY_STATE_RERANKER_API_KEY").ok();
+    HttpReranker::new(config, api_key).map_err(Into::into)
+}
+
+fn sort_candidates(candidates: &mut [(SemanticSearchHit, String)]) {
+    candidates.sort_by(
+        |(left, _), (right, _)| match (left.rerank_score, right.rerank_score) {
+            (Some(left_score), Some(right_score)) => right_score
+                .total_cmp(&left_score)
+                .then_with(|| left.distance.total_cmp(&right.distance)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => left.distance.total_cmp(&right.distance),
+        },
+    );
 }
 
 fn select_repositories(
@@ -275,20 +364,30 @@ fn human_hits(hits: &[SemanticSearchHit]) -> String {
     let mut output = String::new();
     for hit in hits {
         let stale = if hit.stale { " stale" } else { "" };
+        let score = hit.rerank_score.map_or_else(
+            || format!("{:.4}", hit.distance),
+            |score| format!("rerank={score:.4} distance={:.4}", hit.distance),
+        );
         let section = hit
             .section_id
             .as_ref()
             .map(|section| format!("/{}", section.as_str()))
             .unwrap_or_default();
         output.push_str(&format!(
-            "{:.4}  {}:{}{}  {}{}\n",
-            hit.distance,
+            "{score}  {}:{}{}  {}{}\n",
             hit.domain.as_str(),
             hit.record_id,
             section,
             hit.title,
             stale
         ));
+        if let Some(text) = &hit.text {
+            for line in text.lines() {
+                output.push_str("    ");
+                output.push_str(line);
+                output.push('\n');
+            }
+        }
     }
     output
 }
@@ -309,5 +408,77 @@ fn snippet(text: &str) -> String {
         let mut value = collapsed.chars().take(159).collect::<String>();
         value.push('…');
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use repository_state_domain::Revision;
+
+    fn candidate(
+        id: &str,
+        distance: f32,
+        rerank_score: Option<f32>,
+    ) -> (SemanticSearchHit, String) {
+        (
+            SemanticSearchHit {
+                repository: RepositoryKey::new("repo"),
+                domain: LinkDomain::Todo,
+                record_id: id.to_owned(),
+                section_id: None,
+                revision: Revision::FIRST,
+                distance,
+                rerank_score,
+                title: id.to_owned(),
+                snippet: id.to_owned(),
+                text: None,
+                stale: false,
+            },
+            id.to_owned(),
+        )
+    }
+
+    #[test]
+    fn rerank_scores_override_distance_and_unscored_candidates_sort_last() {
+        let mut candidates = vec![
+            candidate("distance-only", 0.1, None),
+            candidate("high", 0.8, Some(0.9)),
+            candidate("low", 0.2, Some(0.4)),
+        ];
+        sort_candidates(&mut candidates);
+        let order = candidates
+            .iter()
+            .map(|(hit, _)| hit.record_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(order, ["high", "low", "distance-only"]);
+    }
+
+    #[test]
+    fn equal_rerank_scores_fall_back_to_vector_distance() {
+        let mut candidates = vec![
+            candidate("farther", 0.5, Some(0.7)),
+            candidate("closer", 0.2, Some(0.7)),
+        ];
+        sort_candidates(&mut candidates);
+        assert_eq!(candidates[0].0.record_id, "closer");
+    }
+
+    #[test]
+    fn distance_order_places_best_match_first() {
+        let mut candidates = vec![
+            candidate("farther", 0.8, None),
+            candidate("closer", 0.2, None),
+        ];
+        sort_candidates(&mut candidates);
+        assert_eq!(candidates[0].0.record_id, "closer");
+    }
+
+    #[test]
+    fn human_output_includes_full_text_when_present() {
+        let (mut hit, _) = candidate("match", 0.2, None);
+        hit.text = Some("first line\nsecond line".to_owned());
+        let output = human_hits(&[hit]);
+        assert!(output.contains("    first line\n    second line\n"));
     }
 }

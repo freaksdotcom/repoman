@@ -102,6 +102,45 @@ pub struct EmbeddingConfig {
     pub chunk_max_bytes: usize,
 }
 
+/// Reranker model identifier recorded in search configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RerankModel(String);
+
+impl RerankModel {
+    /// Wraps a provider model identifier.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Returns the model identifier.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for RerankModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Provider settings for second-stage semantic-search reranking.
+///
+/// The API key is intentionally absent. It stays in the provider environment
+/// and is never stored in the database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RerankConfig {
+    /// OpenAI-compatible rerank endpoint.
+    pub endpoint: String,
+    /// Provider reranker model identifier.
+    pub model: RerankModel,
+    /// Number of vector candidates fetched before reranking.
+    pub candidates: usize,
+    /// Maximum UTF-8 bytes of each document sent to the reranker.
+    pub max_document_bytes: usize,
+}
+
 /// One text chunk and the vector metadata derived from it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbeddingChunk {
@@ -200,8 +239,14 @@ pub struct SemanticSearchHit {
     pub revision: Revision,
     /// L2 distance. Lower is closer.
     pub distance: f32,
+    /// Second-stage reranker score. Higher scores are more relevant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rerank_score: Option<f32>,
     pub title: String,
     pub snippet: String,
+    /// Full text of the matched chunk when requested by the caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     /// True when the chunk predates the current record revision.
     pub stale: bool,
 }

@@ -4,7 +4,9 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
-use repository_state_store::{EmbeddingConfig, EmbeddingModel, VectorDimension};
+use repository_state_store::{
+    EmbeddingConfig, EmbeddingModel, RerankConfig, RerankModel, VectorDimension,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -39,9 +41,23 @@ pub enum ConfigError {
 /// Per-user CLI settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Config {
+    /// Search defaults.
+    #[serde(default)]
+    pub search: SearchSection,
     /// Embedding provider settings used by index and search commands.
     #[serde(default)]
     pub embedding: Option<EmbeddingSection>,
+    /// Reranking provider settings used by search commands.
+    #[serde(default)]
+    pub reranker: Option<RerankerSection>,
+}
+
+/// Search defaults from the config file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SearchSection {
+    /// Include terminal records in search results by default.
+    #[serde(default)]
+    pub include_terminal: bool,
 }
 
 /// Embedding provider settings from the config file.
@@ -64,6 +80,24 @@ pub struct EmbeddingSection {
     pub chunk_max_bytes: usize,
 }
 
+/// Reranking provider settings from the config file.
+///
+/// The API key is intentionally excluded. It belongs in the provider
+/// environment and is never written to config or the database.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RerankerSection {
+    /// OpenAI-compatible rerank endpoint.
+    pub endpoint: String,
+    /// Provider reranker model identifier.
+    pub model: String,
+    /// Number of vector candidates fetched before reranking.
+    #[serde(default = "default_rerank_candidates")]
+    pub candidates: usize,
+    /// Maximum UTF-8 bytes of each document sent to the reranker.
+    #[serde(default = "default_rerank_max_document_bytes")]
+    pub max_document_bytes: usize,
+}
+
 /// Resolved config path and load status for diagnostics.
 #[derive(Debug, Serialize)]
 pub struct ConfigDiagnostics {
@@ -77,6 +111,10 @@ pub struct ConfigDiagnostics {
     pub config: Option<Config>,
     /// Resolved embedding settings, when configured and valid.
     pub embedding: Option<EmbeddingConfig>,
+    /// Resolved reranker settings, when configured and valid.
+    pub reranker: Option<RerankConfig>,
+    /// Whether search includes terminal records by default.
+    pub include_terminal: bool,
     /// Load or validation error.
     pub error: Option<String>,
 }
@@ -191,6 +229,41 @@ impl Config {
             chunk_max_bytes: section.chunk_max_bytes,
         }))
     }
+
+    /// Converts the configured reranker section into the store-facing type.
+    pub fn reranker_config(&self) -> Result<Option<RerankConfig>, ConfigError> {
+        let Some(section) = &self.reranker else {
+            return Ok(None);
+        };
+        let endpoint = section.endpoint.trim();
+        if endpoint.is_empty() {
+            return Err(ConfigError::Invalid(
+                "reranker.endpoint must be non-empty".to_owned(),
+            ));
+        }
+        let model = section.model.trim();
+        if model.is_empty() {
+            return Err(ConfigError::Invalid(
+                "reranker.model must be non-empty".to_owned(),
+            ));
+        }
+        if section.candidates == 0 || section.candidates > 4096 {
+            return Err(ConfigError::Invalid(
+                "reranker.candidates must be between 1 and 4096".to_owned(),
+            ));
+        }
+        if section.max_document_bytes == 0 {
+            return Err(ConfigError::Invalid(
+                "reranker.max_document_bytes must be greater than zero".to_owned(),
+            ));
+        }
+        Ok(Some(RerankConfig {
+            endpoint: endpoint.to_owned(),
+            model: RerankModel::new(model),
+            candidates: section.candidates,
+            max_document_bytes: section.max_document_bytes,
+        }))
+    }
 }
 
 /// Collects config path, load, and validation status for diagnostics.
@@ -204,6 +277,8 @@ pub fn diagnose() -> ConfigDiagnostics {
                 exists: false,
                 config: None,
                 embedding: None,
+                reranker: None,
+                include_terminal: false,
                 error: None,
             };
         }
@@ -214,16 +289,25 @@ pub fn diagnose() -> ConfigDiagnostics {
         exists: path.is_file(),
         config: None,
         embedding: None,
+        reranker: None,
+        include_terminal: false,
         error: None,
     };
     match load_config(&path) {
-        Ok(config) => match config.embedding_config() {
-            Ok(embedding) => {
-                diagnostics.embedding = embedding;
-                diagnostics.config = Some(config);
+        Ok(config) => {
+            let embedding = config.embedding_config();
+            let reranker = config.reranker_config();
+            diagnostics.include_terminal = config.search.include_terminal;
+            diagnostics.config = Some(config);
+            match embedding {
+                Ok(embedding) => diagnostics.embedding = embedding,
+                Err(error) => diagnostics.error = Some(error.to_string()),
             }
-            Err(error) => diagnostics.error = Some(error.to_string()),
-        },
+            match reranker {
+                Ok(reranker) => diagnostics.reranker = reranker,
+                Err(error) => diagnostics.error = Some(error.to_string()),
+            }
+        }
         Err(error) => diagnostics.error = Some(error.to_string()),
     }
     diagnostics
@@ -235,6 +319,14 @@ fn default_normalize() -> bool {
 
 fn default_chunk_max_bytes() -> usize {
     4 * 1024
+}
+
+fn default_rerank_candidates() -> usize {
+    50
+}
+
+fn default_rerank_max_document_bytes() -> usize {
+    2 * 1024
 }
 
 #[cfg(test)]
@@ -363,6 +455,57 @@ dimension = 0
         .unwrap();
         let config = load_config(&path).expect("config loads");
         assert!(config.embedding_config().is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn loads_reranker_config_with_defaults() {
+        let path = temp_path();
+        std::fs::write(
+            &path,
+            r#"
+[reranker]
+endpoint = "https://reranker.example/v1"
+model = "qwen3-rerank"
+"#,
+        )
+        .unwrap();
+        let config = load_config(&path).expect("config loads");
+        let reranker = config
+            .reranker_config()
+            .expect("reranker config validates")
+            .expect("reranker configured");
+        assert_eq!(reranker.endpoint, "https://reranker.example/v1");
+        assert_eq!(reranker.model.as_str(), "qwen3-rerank");
+        assert_eq!(reranker.candidates, 50);
+        assert_eq!(reranker.max_document_bytes, 2 * 1024);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn loads_include_terminal_default() {
+        let path = temp_path();
+        std::fs::write(&path, "[search]\ninclude_terminal = true\n").unwrap();
+        let config = load_config(&path).expect("config loads");
+        assert!(config.search.include_terminal);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_reranker_candidates() {
+        let path = temp_path();
+        std::fs::write(
+            &path,
+            r#"
+[reranker]
+endpoint = "https://reranker.example/v1"
+model = "qwen3-rerank"
+candidates = 0
+"#,
+        )
+        .unwrap();
+        let config = load_config(&path).expect("config loads");
+        assert!(config.reranker_config().is_err());
         std::fs::remove_file(path).unwrap();
     }
 }

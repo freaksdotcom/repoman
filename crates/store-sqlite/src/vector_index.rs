@@ -346,6 +346,7 @@ WHERE
         query: &[f32],
         limit: usize,
         domain: Option<LinkDomain>,
+        include_terminal: bool,
     ) -> Result<Vec<RawVectorHit>, SqliteStoreError> {
         if limit == 0 || query.is_empty() {
             return Ok(Vec::new());
@@ -356,20 +357,20 @@ WHERE
         if !self.vec_table_exists()? {
             return Ok(Vec::new());
         }
-        let k = limit.saturating_mul(4).clamp(64, 4096);
+        let overfetch = if include_terminal { 4 } else { 8 };
+        let k = limit.saturating_mul(overfetch).clamp(64, 4096);
         let mut sql = String::from(
             "SELECT e.domain, e.record_id, e.section_id, e.record_revision, e.text, v.distance,
                 CASE
-                  WHEN e.domain = 'todo' THEN EXISTS (
-                    SELECT 1 FROM current_todos t WHERE t.repository_id = e.repository_id
+                  WHEN e.domain = 'todo' THEN (
+                    SELECT t.status FROM current_todos t WHERE t.repository_id = e.repository_id
                       AND t.todo_id = e.record_id AND t.revision = e.record_revision)
-                  WHEN e.domain = 'context' THEN EXISTS (
-                    SELECT 1 FROM current_context_topics t WHERE t.repository_id = e.repository_id
+                  WHEN e.domain = 'context' THEN (
+                    SELECT t.status FROM current_context_topics t WHERE t.repository_id = e.repository_id
                       AND t.topic_id = e.record_id AND t.revision = e.record_revision)
-                  WHEN e.domain = 'plan' THEN EXISTS (
-                    SELECT 1 FROM current_plans t WHERE t.repository_id = e.repository_id
+                  WHEN e.domain = 'plan' THEN (
+                    SELECT t.status FROM current_plans t WHERE t.repository_id = e.repository_id
                       AND t.plan_id = e.record_id AND t.revision = e.record_revision)
-                  ELSE 0
                 END
              FROM (
                  SELECT rowid, distance FROM vec_chunks
@@ -388,7 +389,7 @@ WHERE
                 row.get::<_, i64>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, f64>(5)?,
-                row.get::<_, i64>(6)?,
+                row.get::<_, Option<String>>(6)?,
             ))
         };
         let query_json = serde_json::to_string(query)?;
@@ -405,7 +406,10 @@ WHERE
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut best: HashMap<(String, String, String), RawVectorHit> = HashMap::new();
-        for (domain, record_id, section_id, revision, text, distance, current) in rows {
+        for (domain, record_id, section_id, revision, text, distance, status) in rows {
+            if !include_terminal && status.as_deref() == Some("terminal") {
+                continue;
+            }
             let domain = LinkDomain::from_text(&domain).ok_or_else(|| {
                 SqliteStoreError::Invalid(format!("invalid vector domain {domain:?}"))
             })?;
@@ -427,7 +431,7 @@ WHERE
                 record_revision,
                 distance,
                 text,
-                stale: current == 0,
+                stale: status.is_none(),
             };
             match best.get(&key) {
                 Some(existing) if existing.distance <= hit.distance => {}
@@ -472,7 +476,7 @@ fn decode_vector(bytes: &[u8]) -> Result<Vec<f32>, SqliteStoreError> {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use repository_state_domain::{RepositoryKey, Todo, TodoId};
+    use repository_state_domain::{RepositoryKey, Status, TerminalReason, Todo, TodoId};
     use repository_state_store::{RecordStore, VectorDimension};
 
     #[test]
@@ -516,7 +520,7 @@ mod tests {
         assert_eq!(status.missing_vectors, 0);
         assert_eq!(store.vector_chunks(&repository).unwrap().len(), 1);
         let hits = store
-            .search_vectors(&repository, &[1.0, 0.0], 5, None)
+            .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert!(!hits[0].stale);
@@ -534,9 +538,55 @@ mod tests {
         assert_eq!(store.vector_status().unwrap().stale_chunks, 1);
         assert!(
             store
-                .search_vectors(&repository, &[1.0, 0.0], 5, None)
+                .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
                 .unwrap()[0]
                 .stale
+        );
+    }
+
+    #[test]
+    fn terminal_records_are_optional_in_search_results() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let mut todo = Todo::new(TodoId::new("t1"), "Finished", Utc::now());
+        todo.set_status(Status::terminal(Utc::now(), TerminalReason::Completed));
+        todo.set_verification(Some("done".to_owned()));
+        store.save_todo(&repository, todo, None).unwrap();
+        let metadata = VectorMetadata {
+            embedding_model: EmbeddingModel::new("test"),
+            vector_dim: VectorDimension::new(2).unwrap(),
+            normalize: true,
+            chunk_max_bytes: 4096,
+            index_generation: 1,
+        };
+        let chunk = StoredVectorChunk {
+            domain: LinkDomain::Todo,
+            record_id: "t1".to_owned(),
+            section_id: String::new(),
+            chunk_index: 0,
+            record_revision: Revision::FIRST,
+            content_sha256: "hash".to_owned(),
+            embedding_model: EmbeddingModel::new("test"),
+            vector: vec![1.0, 0.0],
+            text: "Finished".to_owned(),
+            embedded_at: Utc::now(),
+        };
+        store
+            .replace_vectors(&repository, &metadata, &[chunk])
+            .unwrap();
+
+        assert!(
+            store
+                .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .search_vectors(&repository, &[1.0, 0.0], 5, None, true)
+                .unwrap()
+                .len(),
+            1
         );
     }
 }

@@ -6,6 +6,7 @@
 
 pub mod diagnostics;
 pub mod embedder;
+pub mod reranker;
 pub mod vector;
 pub mod vector_index;
 
@@ -32,6 +33,7 @@ use repository_state_store::{
 };
 
 pub use embedder::{EmbedError, Embedder, HttpEmbedder};
+pub use reranker::{HttpReranker, RerankError, RerankScore, Reranker};
 pub use vector::{EmbeddingChunkId, StoredEmbeddingChunk};
 pub use vector_index::{RawVectorHit, StoredVectorChunk, VectorMetadata};
 

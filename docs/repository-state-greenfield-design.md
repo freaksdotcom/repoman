@@ -456,15 +456,24 @@ record-level chunks. `chunk_index` orders split pieces of one section.
 - Global settings come from `$XDG_CONFIG_HOME/repository-state/config.toml` or
   `$HOME/.config/repository-state/config.toml`. `REPOSITORY_STATE_CONFIG`
   overrides the path.
-- Embedding settings use this shape:
+- Configuration uses this shape:
 
 ```toml
+[search]
+include_terminal = false
+
 [embedding]
 endpoint = "https://embeddings.example/v1"
 model = "text-embedding-3-small"
 dimension = 1536
 normalize = true
 chunk_max_bytes = 4096
+
+[reranker]
+endpoint = "https://reranker.example/v1/rerank"
+model = "qwen3-rerank"
+candidates = 50
+max_document_bytes = 2048
 ```
 
 - `dimension` is sent to the provider as the OpenAI-compatible `dimensions`
@@ -472,14 +481,28 @@ chunk_max_bytes = 4096
   return exactly that width; a mismatch is an error.
 - `REPOSITORY_STATE_EMBEDDING_API_KEY` supplies the API key and is never stored
   in the config file or database.
+- `REPOSITORY_STATE_RERANKER_API_KEY` supplies the optional reranker API key.
+  The `[reranker]` section is optional. When present, search fetches
+  `candidates` vector results when `--rerank` is passed, reranks their full
+  chunk text, and then applies the requested result limit.
+- The reranker endpoint is used as configured when it ends in `/rerank` or
+  `/reranks`; otherwise `/rerank` is appended.
+- `max_document_bytes` caps each document before it is sent to the reranker.
+  Reducing this value and `candidates` lowers reranking latency when full
+  chunks are larger than the reranker needs.
+- `[search].include_terminal` sets the default terminal-state search behavior.
+  `search --terminal` enables it for one run, and `search --noterminal`
+  disables it when the config enables it.
 - `diag` reports the config path, whether it exists, load errors, and the
   resolved embedding settings with the API key omitted.
 - There is no default endpoint, model, or dimension. All three must be
   configured before vector commands run.
 - With no provider or dimension configured, `index`, `reindex`, and `search`
   fail with `state-embedding-unconfigured`. State writes still work.
-- Provider failures return `state-embedding-unavailable` and never roll back a
-  state mutation, because indexing is separate from state writes.
+- Embedding provider failures return `state-embedding-unavailable` and never
+  roll back a state mutation, because indexing is separate from state writes.
+- Reranker failures return `state-reranker-unavailable`. They do not alter the
+  vector index.
 - The provider receives record text. Do not configure a provider that cannot
   receive the repository's context. API keys stay in the environment and are
   never stored in the database.
@@ -515,7 +538,9 @@ chunk_max_bytes = 4096
 ### Search behavior
 
 `search QUERY [--domain todo|context|plan] [--repo PATH|--all-repos] [--limit N]
-[--refresh] [--json]` embeds the query with the configured model and runs:
+[--refresh] [--rerank] [--include-text] [--terminal|--noterminal] [--json]`
+embeds
+the query with the configured model and runs:
 
 ```sql
 -- Generated with only the requested filters present. The pinned sqlite-vec
@@ -537,12 +562,21 @@ distance, and truncates to `N`. A scan that returns fewer than `N` unique
 record anchors returns fewer than `N` results.
 
 Results return the domain, record ID, section ID, revision, distance, title,
-a text snippet, and a `stale` flag. Stale chunks are returned flagged rather
-than silently omitted, so an edited record still appears until `index` or
+a text snippet, a `stale` flag, and the full matched chunk text when
+`--include-text` is passed. Stale chunks are returned flagged rather than
+silently omitted, so an edited record still appears until `index` or
 `search --refresh` runs. `N` is capped at sqlite-vec's 4096 KNN limit.
+Records in terminal states are excluded by default. `--terminal` also
+returns completed, cancelled, and removed records that remain indexed.
 
 Search results are a discovery aid. A caller reads the exact record and revision
 through the normal domain commands before acting on it.
+
+When `--rerank` is passed, `[reranker]` must be configured. The vector scan
+retrieves up to `candidates` results, the reranker scores the full chunk text
+against the query, and results are ordered by `relevance_score` descending
+before the `--limit` truncation. Without `--rerank`, results remain ordered by
+vector distance.
 
 ### sqlite-vec integration
 
@@ -895,6 +929,7 @@ Structured errors use a stable code and exit status 2. Examples include
 `state-store-io`, `state-import-source-invalid`,
 `state-import-unsupported-schema`, `state-import-conflict`,
 `state-embedding-unconfigured`, `state-embedding-unavailable`,
+`state-reranker-unconfigured`, `state-reranker-unavailable`,
 `state-vector-model-mismatch`, `state-vector-unavailable`, and
 `state-response-too-large`.
 

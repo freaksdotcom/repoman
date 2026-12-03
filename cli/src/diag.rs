@@ -216,6 +216,11 @@ fn human_report(report: &DiagReport) -> String {
     let _ = writeln!(output, "config_exists: {}", report.config.exists);
     let _ = writeln!(
         output,
+        "include_terminal: {}",
+        report.config.include_terminal
+    );
+    let _ = writeln!(
+        output,
         "config_error: {}",
         report.config.error.as_deref().unwrap_or("<none>")
     );
@@ -231,6 +236,18 @@ fn human_report(report: &DiagReport) -> String {
         );
     } else {
         let _ = writeln!(output, "embedding: <none>");
+    }
+    if let Some(reranker) = &report.config.reranker {
+        let _ = writeln!(output, "reranker_endpoint: {}", reranker.endpoint);
+        let _ = writeln!(output, "reranker_model: {}", reranker.model);
+        let _ = writeln!(output, "reranker_candidates: {}", reranker.candidates);
+        let _ = writeln!(
+            output,
+            "reranker_max_document_bytes: {}",
+            reranker.max_document_bytes
+        );
+    } else {
+        let _ = writeln!(output, "reranker: <none>");
     }
     let _ = writeln!(
         output,

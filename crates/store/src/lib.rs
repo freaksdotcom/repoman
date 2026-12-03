@@ -8,6 +8,6 @@ pub use import::{ImportChange, ImportSnapshot, ImportSummary};
 pub use interface::{RecordFilter, RecordStore, SearchHit};
 pub use vector::{
     ChunkAnchorId, EmbeddingChunk, EmbeddingConfig, EmbeddingModel, IndexMode, IndexRequest,
-    IndexScope, IndexSummary, SemanticSearchHit, SemanticSearchQuery, VectorDimension,
-    VectorStatus,
+    IndexScope, IndexSummary, RerankConfig, RerankModel, SemanticSearchHit, SemanticSearchQuery,
+    VectorDimension, VectorStatus,
 };
