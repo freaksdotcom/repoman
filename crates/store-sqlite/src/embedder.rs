@@ -22,7 +22,9 @@ pub enum EmbedError {
 }
 
 /// Converts text batches into embedding vectors.
-pub trait Embedder {
+///
+/// Implementations may be shared across worker threads.
+pub trait Embedder: Send + Sync {
     /// Embeds one batch of texts in input order.
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError>;
 }

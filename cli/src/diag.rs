@@ -234,6 +234,8 @@ fn human_report(report: &DiagReport) -> String {
             "embedding_chunk_max_bytes: {}",
             embedding.chunk_max_bytes
         );
+        let _ = writeln!(output, "embedding_batch_size: {}", embedding.batch_size);
+        let _ = writeln!(output, "embedding_threads: {}", embedding.threads);
     } else {
         let _ = writeln!(output, "embedding: <none>");
     }

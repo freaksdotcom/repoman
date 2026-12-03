@@ -78,6 +78,12 @@ pub struct EmbeddingSection {
     /// Maximum UTF-8 bytes in one chunk.
     #[serde(default = "default_chunk_max_bytes")]
     pub chunk_max_bytes: usize,
+    /// Maximum texts sent in one embedding provider request.
+    #[serde(default = "default_embedding_batch_size")]
+    pub batch_size: usize,
+    /// Maximum concurrent embedding requests during indexing.
+    #[serde(default = "default_embedding_threads")]
+    pub threads: usize,
 }
 
 /// Reranking provider settings from the config file.
@@ -221,12 +227,24 @@ impl Config {
                 "embedding.chunk_max_bytes must be greater than zero".to_owned(),
             ));
         }
+        if section.batch_size == 0 {
+            return Err(ConfigError::Invalid(
+                "embedding.batch_size must be greater than zero".to_owned(),
+            ));
+        }
+        if !(1..=32).contains(&section.threads) {
+            return Err(ConfigError::Invalid(
+                "embedding.threads must be between 1 and 32".to_owned(),
+            ));
+        }
         Ok(Some(EmbeddingConfig {
             endpoint: endpoint.to_owned(),
             model: EmbeddingModel::new(model),
             dimension,
             normalize: section.normalize,
             chunk_max_bytes: section.chunk_max_bytes,
+            batch_size: section.batch_size,
+            threads: section.threads,
         }))
     }
 
@@ -319,6 +337,14 @@ fn default_normalize() -> bool {
 
 fn default_chunk_max_bytes() -> usize {
     4 * 1024
+}
+
+fn default_embedding_batch_size() -> usize {
+    32
+}
+
+fn default_embedding_threads() -> usize {
+    4
 }
 
 fn default_rerank_candidates() -> usize {
@@ -431,6 +457,71 @@ dimension = 384
         assert_eq!(embedding.dimension.get(), 384);
         assert!(embedding.normalize);
         assert_eq!(embedding.chunk_max_bytes, 4 * 1024);
+        assert_eq!(embedding.batch_size, 32);
+        assert_eq!(embedding.threads, 4);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn loads_configured_embedding_threads_and_batch_size() {
+        let path = temp_path();
+        std::fs::write(
+            &path,
+            r#"
+[embedding]
+endpoint = "https://embeddings.example/v1"
+model = "embed-large"
+dimension = 384
+threads = 8
+batch_size = 16
+"#,
+        )
+        .unwrap();
+        let config = load_config(&path).expect("config loads");
+        let embedding = config
+            .embedding_config()
+            .expect("embedding config validates")
+            .expect("embedding configured");
+        assert_eq!(embedding.threads, 8);
+        assert_eq!(embedding.batch_size, 16);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_embedding_threads() {
+        let path = temp_path();
+        std::fs::write(
+            &path,
+            r#"
+[embedding]
+endpoint = "https://embeddings.example/v1"
+model = "embed-large"
+dimension = 384
+threads = 0
+"#,
+        )
+        .unwrap();
+        let config = load_config(&path).expect("config loads");
+        assert!(config.embedding_config().is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_embedding_batch_size() {
+        let path = temp_path();
+        std::fs::write(
+            &path,
+            r#"
+[embedding]
+endpoint = "https://embeddings.example/v1"
+model = "embed-large"
+dimension = 384
+batch_size = 0
+"#,
+        )
+        .unwrap();
+        let config = load_config(&path).expect("config loads");
+        assert!(config.embedding_config().is_err());
         std::fs::remove_file(path).unwrap();
     }
 

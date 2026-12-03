@@ -468,6 +468,8 @@ model = "text-embedding-3-small"
 dimension = 1536
 normalize = true
 chunk_max_bytes = 4096
+batch_size = 32
+threads = 4
 
 [reranker]
 endpoint = "https://reranker.example/v1/rerank"
@@ -479,6 +481,11 @@ max_document_bytes = 2048
 - `dimension` is sent to the provider as the OpenAI-compatible `dimensions`
   request field and is also used as the `vec0` table width. The provider must
   return exactly that width; a mismatch is an error.
+- `batch_size` sets the maximum texts in one embedding request. `threads`
+  bounds concurrent embedding requests during indexing. Both default to 32 and
+  4. `batch_size` must be greater than zero and `threads` must be between 1 and
+  32. Both are execution policy rather than vector-space identity, so changing
+  them does not require a reindex.
 - `REPOSITORY_STATE_EMBEDDING_API_KEY` supplies the API key and is never stored
   in the config file or database.
 - `REPOSITORY_STATE_RERANKER_API_KEY` supplies the optional reranker API key.

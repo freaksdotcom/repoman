@@ -810,6 +810,8 @@ mod tests {
             dimension: VectorDimension::new(2).unwrap(),
             normalize: true,
             chunk_max_bytes: 4096,
+            batch_size: 32,
+            threads: 4,
         }
     }
 

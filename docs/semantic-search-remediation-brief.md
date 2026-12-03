@@ -13,7 +13,7 @@ and search paths into an implementation batch. The work is limited to the
 confirmed findings below. Do not fold in unrelated cleanup.
 
 Review evidence: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-and `cargo test --workspace` pass with 211 tests. The passing suite does not
+and `cargo test --workspace` pass with 216 tests. The passing suite does not
 cover the failure modes listed here.
 
 ## Decisions

@@ -2,6 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
 
 use chrono::Utc;
 use repository_state_domain::RepositoryKey;
@@ -12,8 +15,6 @@ use crate::vector_index::{
     PreparedRepositoryVectors, StoredVectorChunk, VectorChunkKey, VectorMetadata, vector_chunk_key,
 };
 use crate::{Embedder, SqliteStore, SqliteStoreError};
-
-const EMBED_BATCH_SIZE: usize = 32;
 
 impl SqliteStore {
     /// Indexes current records for the selected repositories.
@@ -31,15 +32,27 @@ impl SqliteStore {
         all_scope: bool,
         progress: &mut dyn Write,
     ) -> Result<IndexSummary, SqliteStoreError> {
+        if !(1..=32).contains(&config.threads) {
+            return Err(SqliteStoreError::Invalid(
+                "embedding threads must be between 1 and 32".to_owned(),
+            ));
+        }
+        if config.batch_size == 0 {
+            return Err(SqliteStoreError::Invalid(
+                "embedding batch size must be greater than zero".to_owned(),
+            ));
+        }
         let action = if rebuild { "reindexing" } else { "indexing" };
         writeln!(
             progress,
-            "{action} repositories={} model={} dimension={} normalize={} chunk_max_bytes={}",
+            "{action} repositories={} model={} dimension={} normalize={} chunk_max_bytes={} batch_size={} threads={}",
             repositories.len(),
             config.model.as_str(),
             config.dimension.get(),
             config.normalize,
-            config.chunk_max_bytes
+            config.chunk_max_bytes,
+            config.batch_size,
+            config.threads
         )?;
         let existing_metadata = self.vector_metadata()?;
         if rebuild {
@@ -151,7 +164,6 @@ impl SqliteStore {
                 .filter(|key| !desired_keys.contains(*key))
                 .count();
             summary.removed += removed;
-            let batch_count = to_embed.len().div_ceil(EMBED_BATCH_SIZE);
             writeln!(
                 progress,
                 "repository {}: chunks={} reused={} embed={} remove={}",
@@ -161,20 +173,15 @@ impl SqliteStore {
                 to_embed.len(),
                 removed
             )?;
-            for (batch_index, batch) in to_embed.chunks(EMBED_BATCH_SIZE).enumerate() {
-                writeln!(
-                    progress,
-                    "repository {}: embedding batch={}/{} chunks={}",
-                    repository.as_str(),
-                    batch_index + 1,
-                    batch_count,
-                    batch.len()
-                )?;
-                let texts = batch
-                    .iter()
-                    .map(|candidate| candidate.text.clone())
-                    .collect::<Vec<_>>();
-                let vectors = embedder.embed(&texts)?;
+            let embedded = embed_batches(
+                &to_embed,
+                embedder,
+                config.threads,
+                config.batch_size,
+                repository,
+                progress,
+            )?;
+            for (batch, vectors) in to_embed.chunks(config.batch_size).zip(embedded) {
                 for (candidate, vector) in batch.iter().zip(vectors) {
                     stored.push(stored_chunk(candidate, vector, config));
                 }
@@ -233,6 +240,108 @@ fn stored_chunk(
     }
 }
 
+fn embed_batches(
+    candidates: &[ChunkCandidate],
+    embedder: &dyn Embedder,
+    threads: usize,
+    batch_size: usize,
+    repository: &RepositoryKey,
+    progress: &mut dyn Write,
+) -> Result<Vec<Vec<Vec<f32>>>, SqliteStoreError> {
+    let batch_count = candidates.len().div_ceil(batch_size);
+    if batch_count == 0 {
+        return Ok(Vec::new());
+    }
+    let worker_count = threads.max(1).min(batch_count);
+    writeln!(
+        progress,
+        "repository {}: embedding batches={} batch_size={} chunks={} threads={}",
+        repository.as_str(),
+        batch_count,
+        batch_size,
+        candidates.len(),
+        worker_count
+    )?;
+
+    let (sender, receiver) = mpsc::channel();
+    let mut senders = Vec::with_capacity(worker_count);
+    for _ in 0..worker_count {
+        senders.push(sender.clone());
+    }
+    drop(sender);
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let mut vectors_by_batch: Vec<Option<Vec<Vec<f32>>>> = vec![None; batch_count];
+    let mut first_error = None;
+    thread::scope(|scope| {
+        for sender in senders {
+            let next = &next;
+            let failed = &failed;
+            scope.spawn(move || {
+                loop {
+                    if failed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let batch_index = next.fetch_add(1, Ordering::Relaxed);
+                    if batch_index >= batch_count {
+                        break;
+                    }
+                    let start = batch_index * batch_size;
+                    let end = (start + batch_size).min(candidates.len());
+                    let texts = candidates[start..end]
+                        .iter()
+                        .map(|candidate| candidate.text.clone())
+                        .collect::<Vec<_>>();
+                    let result = embedder.embed(&texts);
+                    let is_error = result.is_err();
+                    if sender.send((batch_index, result)).is_err() {
+                        return;
+                    }
+                    if is_error {
+                        failed.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            });
+        }
+
+        for (batch_index, result) in receiver {
+            match result {
+                Ok(vectors) => {
+                    let start = batch_index * batch_size;
+                    let end = (start + batch_size).min(candidates.len());
+                    writeln!(
+                        progress,
+                        "repository {}: embedded batch={}/{} chunks={}",
+                        repository.as_str(),
+                        batch_index + 1,
+                        batch_count,
+                        end - start
+                    )?;
+                    vectors_by_batch[batch_index] = Some(vectors);
+                }
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        Ok::<(), SqliteStoreError>(())
+    })?;
+
+    if let Some(error) = first_error {
+        return Err(error.into());
+    }
+    let mut batches = Vec::with_capacity(batch_count);
+    for vectors in vectors_by_batch {
+        batches.push(vectors.ok_or_else(|| {
+            SqliteStoreError::Invalid("embedding worker produced no result".to_owned())
+        })?);
+    }
+    Ok(batches)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +383,8 @@ mod tests {
             dimension: VectorDimension::new(2).unwrap(),
             normalize: true,
             chunk_max_bytes: 4096,
+            batch_size: 32,
+            threads: 4,
         }
     }
 
@@ -313,6 +424,8 @@ mod tests {
             dimension: VectorDimension::new(2).unwrap(),
             normalize: true,
             chunk_max_bytes: 4096,
+            batch_size: 32,
+            threads: 4,
         };
         let mut progress = Vec::new();
         let first = store
@@ -342,6 +455,78 @@ mod tests {
             .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
             .unwrap();
         assert!(!hits.is_empty());
+    }
+
+    #[test]
+    fn index_uses_configured_batch_size_and_threads() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        for index in 0..10 {
+            store
+                .save_todo(
+                    &repository,
+                    Todo::new(TodoId::new(format!("t{index}")), "Title", Utc::now()),
+                    None,
+                )
+                .unwrap();
+        }
+        let mut config = embedding_config();
+        config.batch_size = 3;
+        config.threads = 2;
+
+        let mut progress = Vec::new();
+        let summary = store
+            .index_repositories(
+                std::slice::from_ref(&repository),
+                &config,
+                &FakeEmbedder,
+                false,
+                false,
+                &mut progress,
+            )
+            .unwrap();
+        assert_eq!(summary.embedded, 10);
+        assert_eq!(summary.reused, 0);
+        let progress = String::from_utf8(progress).unwrap();
+        assert!(progress.contains("embedding batches=4 batch_size=3 chunks=10 threads=2"));
+        assert_eq!(store.vector_chunks(&repository).unwrap().len(), 10);
+    }
+
+    #[test]
+    fn index_with_threads_reports_embedding_failure() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        for (id, title) in [("t1", "Alpha"), ("t2", "Beta")] {
+            store
+                .save_todo(
+                    &repository,
+                    Todo::new(TodoId::new(id), title, Utc::now()),
+                    None,
+                )
+                .unwrap();
+        }
+        let mut config = embedding_config();
+        config.batch_size = 1;
+        config.threads = 2;
+
+        let mut progress = Vec::new();
+        let error = store
+            .index_repositories(
+                std::slice::from_ref(&repository),
+                &config,
+                &FailingOnTextEmbedder,
+                false,
+                false,
+                &mut progress,
+            )
+            .unwrap_err();
+        assert!(matches!(error, SqliteStoreError::Embedding(_)));
+        assert!(
+            store
+                .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

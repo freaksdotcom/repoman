@@ -84,7 +84,7 @@ impl VectorDimension {
     }
 }
 
-/// Provider settings needed to build and query the vector index.
+/// Provider and indexing settings needed to build and query the vector index.
 ///
 /// The API key is intentionally absent. It stays in the provider environment
 /// and is never stored in the database or serialized with index status.
@@ -100,6 +100,13 @@ pub struct EmbeddingConfig {
     pub normalize: bool,
     /// Maximum UTF-8 bytes in one chunk before splitting.
     pub chunk_max_bytes: usize,
+    /// Maximum texts sent in one embedding provider request.
+    pub batch_size: usize,
+    /// Maximum concurrent provider requests during indexing.
+    ///
+    /// This is execution policy, not part of the vector-space identity, so it
+    /// does not affect index compatibility checks.
+    pub threads: usize,
 }
 
 /// Reranker model identifier recorded in search configuration.
