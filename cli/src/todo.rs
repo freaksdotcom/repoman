@@ -29,8 +29,8 @@ pub enum TodoCommand {
     List(ReadArgs),
     /// Add a task.
     Add(AddArgs),
-    /// Edit a task. Not implemented yet.
-    Edit(StubArgs),
+    /// Edit a task.
+    Edit(EditArgs),
     /// Claim a task. Not implemented yet.
     Claim(StubArgs),
     /// Block a task. Not implemented yet.
@@ -114,6 +114,34 @@ pub struct AddArgs {
     pub order: Option<i64>,
 }
 
+/// Arguments for `todo edit`.
+#[derive(Debug, Args)]
+pub struct EditArgs {
+    /// Exact task ID.
+    pub task_id: String,
+    /// Replacement title.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Replacement description.
+    #[arg(long)]
+    pub description: Option<String>,
+    /// Replacement owner.
+    #[arg(long)]
+    pub owner: Option<String>,
+    /// Clear the owner.
+    #[arg(long)]
+    pub clear_owner: bool,
+    /// Replace tags. Pass with no values to clear all tags.
+    #[arg(long, num_args = 0.., value_name = "TAG")]
+    pub tags: Option<Vec<String>>,
+    /// Replacement sort order.
+    #[arg(long)]
+    pub order: Option<i64>,
+    /// Replacement status: open or in_progress.
+    #[arg(long, value_name = "STATUS")]
+    pub status: Option<String>,
+}
+
 enum OutputMode {
     Summary,
     Full,
@@ -143,7 +171,7 @@ pub fn run(
             }
             run_add(repo, db, json, args)
         }
-        TodoCommand::Edit(_) => stub("edit"),
+        TodoCommand::Edit(args) => run_edit(repo, db, json, args),
         TodoCommand::Claim(_) => stub("claim"),
         TodoCommand::Block(_) => stub("block"),
         TodoCommand::Waiting(_) => stub("waiting"),
@@ -221,6 +249,101 @@ fn run_add(
         write_stdout(&format!("added {}  {}\n", todo.id(), todo.title()))?;
     }
     Ok(())
+}
+
+fn run_edit(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: EditArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let todo = edit_todo(&mut store, &repository_key, args)?;
+    if json {
+        write_stdout(&serde_json::to_string_pretty(&todo_record(&todo, None))?)?;
+    } else {
+        write_stdout(&format!("edited {}  {}\n", todo.id(), todo.title()))?;
+    }
+    Ok(())
+}
+
+fn edit_todo(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: EditArgs,
+) -> anyhow::Result<Todo> {
+    if args.title.is_none()
+        && args.description.is_none()
+        && args.owner.is_none()
+        && !args.clear_owner
+        && args.tags.is_none()
+        && args.order.is_none()
+        && args.status.is_none()
+    {
+        bail!("edit requires at least one changed field");
+    }
+    let current = store
+        .todo(repository, &TodoId::new(&args.task_id))?
+        .filter(|todo| !todo.status().is_removed())
+        .ok_or_else(|| anyhow!("task not found: {}", args.task_id))?;
+    let revision = current.meta().revision();
+    let mut todo = current.clone();
+
+    if let Some(title) = args.title.as_deref() {
+        let title = title.trim();
+        if !(1..=200).contains(&title.chars().count()) {
+            bail!("title must contain 1-200 characters");
+        }
+        todo.set_title(title);
+    }
+    if let Some(description) = args.description.as_deref() {
+        let description = description.trim();
+        if description.len() > 16 * 1024 {
+            bail!("description must contain at most 16 KiB");
+        }
+        todo.set_description(description);
+    }
+    if let Some(owner) = args.owner.as_deref() {
+        let owner = owner.trim();
+        if owner.is_empty() {
+            bail!("owner must be a non-empty string or --clear-owner");
+        }
+        todo.set_owner(Some(owner.to_owned()));
+    }
+    if args.clear_owner {
+        todo.set_owner(None);
+    }
+    if let Some(tags) = args.tags {
+        todo.set_tags(Tags::try_from(tags)?);
+    }
+    if let Some(order) = args.order {
+        if order < 0 {
+            bail!("order must be non-negative");
+        }
+        todo.set_sort_order(order);
+    }
+    if let Some(status) = args.status.as_deref() {
+        if todo.status().is_terminal() {
+            bail!("use todo reopen to move a terminal task back to open");
+        }
+        let next = match status {
+            "open" => Status::Open,
+            "active" | "in_progress" => Status::Active,
+            _ => bail!("invalid edit status {status:?}; expected open or in_progress"),
+        };
+        let now = Utc::now();
+        if next == Status::Active && todo.meta().started_at().is_none() {
+            todo.set_started_at(Some(now));
+        }
+        todo.set_status(next);
+    }
+
+    if todo == current {
+        bail!("task is unchanged: {}", args.task_id);
+    }
+    todo.touch(Utc::now());
+    Ok(store.save_todo(repository, todo, Some(revision))?)
 }
 
 fn create_todo(
@@ -679,6 +802,19 @@ mod tests {
         todo
     }
 
+    fn edit_args(task_id: &str) -> EditArgs {
+        EditArgs {
+            task_id: task_id.to_owned(),
+            title: None,
+            description: None,
+            owner: None,
+            clear_owner: false,
+            tags: None,
+            order: None,
+            status: None,
+        }
+    }
+
     #[test]
     fn default_filter_keeps_non_terminal_and_hides_future_scheduled() {
         let pending = todo("pending", Status::Open, 10);
@@ -852,5 +988,83 @@ mod tests {
         };
         create_todo(&mut store, &repository, args()).unwrap();
         assert!(create_todo(&mut store, &repository, args()).is_err());
+    }
+
+    #[test]
+    fn edit_todo_updates_fields_and_starts_active_tasks() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        create_todo(
+            &mut store,
+            &repository,
+            AddArgs {
+                title: "Task".to_owned(),
+                id: Some("t1".to_owned()),
+                description: String::new(),
+                owner: None,
+                tags: Vec::new(),
+                order: None,
+            },
+        )
+        .unwrap();
+
+        let mut args = edit_args("t1");
+        args.title = Some(" Updated title ".to_owned());
+        args.description = Some(" Updated details ".to_owned());
+        args.owner = Some("alice".to_owned());
+        args.tags = Some(vec!["Backend Ops".to_owned()]);
+        args.order = Some(42);
+        args.status = Some("in_progress".to_owned());
+        let edited = edit_todo(&mut store, &repository, args).unwrap();
+
+        assert_eq!(edited.title(), "Updated title");
+        assert_eq!(edited.description(), "Updated details");
+        assert_eq!(edited.owner(), Some("alice"));
+        assert_eq!(edited.sort_order, 42);
+        assert_eq!(edited.status(), &Status::Active);
+        assert!(edited.meta().started_at().is_some());
+        assert_eq!(
+            edited.tags().iter().map(String::as_str).collect::<Vec<_>>(),
+            ["backend-ops"]
+        );
+        assert_eq!(edited.meta().revision().get(), 2);
+    }
+
+    #[test]
+    fn edit_todo_rejects_empty_edits_and_empty_owner() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        create_todo(
+            &mut store,
+            &repository,
+            AddArgs {
+                title: "Task".to_owned(),
+                id: Some("t1".to_owned()),
+                description: String::new(),
+                owner: None,
+                tags: Vec::new(),
+                order: None,
+            },
+        )
+        .unwrap();
+
+        assert!(edit_todo(&mut store, &repository, edit_args("t1")).is_err());
+        let mut args = edit_args("t1");
+        args.owner = Some("  ".to_owned());
+        assert!(edit_todo(&mut store, &repository, args).is_err());
+    }
+
+    #[test]
+    fn edit_todo_requires_reopen_for_terminal_status_changes() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let mut completed = Todo::new(TodoId::new("t1"), "Done", at(0));
+        completed.mark_completed(at(1));
+        completed.set_verification(Some("verified".to_owned()));
+        store.save_todo(&repository, completed, None).unwrap();
+
+        let mut args = edit_args("t1");
+        args.status = Some("open".to_owned());
+        assert!(edit_todo(&mut store, &repository, args).is_err());
     }
 }
