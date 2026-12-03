@@ -270,20 +270,10 @@ Add or update regression tests for each defect:
 Each new test must fail against the unfixed code before the fix. Do not add
 tests that only assert a success path already covered by the suite.
 
-## Out Of Scope
+## Follow-Up Work
 
-- An interprocess index lock. Concurrent `index` and `reindex` runs can still
-  interleave table replacement and metadata updates. Record it as follow-up work.
-- Post-KNN candidate underfill. Terminal chunks consume the candidate window, so
-  a request can return fewer than `--limit` eligible results.
-- Reranker request size limits. Maximum settings can produce a request near 8
-  MiB with no validation.
-- Per-chunk provider failure handling. `IndexSummary::failed` remains unused
-  because a provider failure aborts the run. Either implement retry accounting as
-  a separate change or document the field as reserved.
-- The missing `state-embedding-unavailable` mapping for CLI search failures.
-  Search calls the embedder directly and surfaces anyhow text instead of the
-  documented stable code.
+The five review items outside this remediation batch are tracked in
+`docs/semantic-search-follow-ups.md`.
 
 ## Sequencing
 
