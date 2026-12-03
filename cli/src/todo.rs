@@ -534,7 +534,7 @@ fn limit_entries(mut entries: Vec<Entry>, limit: Option<usize>) -> Vec<Entry> {
     entries
 }
 
-fn legacy_status(status: &Status) -> &'static str {
+pub(crate) fn legacy_status(status: &Status) -> &'static str {
     match status {
         Status::Draft => "draft",
         Status::Open => "open",

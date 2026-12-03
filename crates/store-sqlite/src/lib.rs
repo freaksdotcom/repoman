@@ -155,6 +155,15 @@ impl SqliteStore {
             .map_err(Into::into)
     }
 
+    /// Returns the highest change cursor in the database, if any change exists.
+    pub fn change_cursor(&self) -> Result<Option<i64>, SqliteStoreError> {
+        self.connection
+            .query_row("SELECT MAX(change_id) FROM changes", [], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .map_err(Into::into)
+    }
+
     fn ensure_repository(
         connection: &Connection,
         repository: &RepositoryKey,
@@ -2218,6 +2227,7 @@ mod tests {
             actions,
             vec!["create", "edit", "start", "remove", "restore"]
         );
+        assert_eq!(store.change_cursor().unwrap(), Some(5));
     }
 
     #[test]

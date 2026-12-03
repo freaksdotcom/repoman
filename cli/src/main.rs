@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
-use repository_state::{context, diag, plan, todo};
+use repository_state::{bootstrap, context, diag, plan, todo};
 
 /// Repository-scoped state for agents and developers.
 #[derive(Debug, Parser)]
@@ -31,6 +31,8 @@ struct Cli {
 enum Command {
     /// Diagnose CLI configuration, paths, and repository resolution.
     Diag,
+    /// Return bounded startup state for the selected repository and owner.
+    Bootstrap(bootstrap::BootstrapArgs),
     /// List or inspect context topics for the selected repository.
     Context(ContextArgs),
     /// List or inspect plans for the selected repository.
@@ -68,6 +70,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
     match cli.command {
         Command::Diag => diag::run(cli.repo, cli.db, cli.json),
+        Command::Bootstrap(args) => bootstrap::run(cli.repo, cli.db, cli.all_repos, args),
         Command::Context(args) => {
             context::run(cli.repo, cli.db, cli.json, cli.all_repos, args.command)
         }

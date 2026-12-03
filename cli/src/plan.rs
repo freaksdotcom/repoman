@@ -350,7 +350,7 @@ fn limit_entries(mut entries: Vec<Entry>, limit: Option<usize>) -> Vec<Entry> {
     entries
 }
 
-fn plan_status_label(status: &Status) -> &'static str {
+pub(crate) fn plan_status_label(status: &Status) -> &'static str {
     match status {
         Status::Draft => "draft",
         Status::Open => "open",
@@ -454,7 +454,7 @@ struct PlanStepRecord {
     terminal_at: Option<DateTime<Utc>>,
 }
 
-fn current_step_ids(plan: &Plan) -> Vec<String> {
+pub(crate) fn current_step_ids(plan: &Plan) -> Vec<String> {
     let active = plan
         .steps()
         .iter()

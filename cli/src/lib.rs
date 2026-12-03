@@ -1,5 +1,6 @@
 //! Library surface for the `repository-state` command-line interface.
 
+pub mod bootstrap;
 pub mod config;
 pub mod context;
 pub mod diag;

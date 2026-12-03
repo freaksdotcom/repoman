@@ -408,11 +408,11 @@ struct CatalogTarget {
 }
 
 #[derive(Debug, Serialize)]
-struct CatalogHeading {
-    id: String,
-    title: String,
+pub(crate) struct CatalogHeading {
+    pub(crate) id: String,
+    pub(crate) title: String,
     /// Nesting depth under the root sections.
-    depth: usize,
+    pub(crate) depth: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -553,7 +553,7 @@ fn render_section_into(section: &ContextSection, level: usize, output: &mut Stri
     }
 }
 
-fn catalog_headings(sections: &[ContextSection]) -> Vec<CatalogHeading> {
+pub(crate) fn catalog_headings(sections: &[ContextSection]) -> Vec<CatalogHeading> {
     let mut headings = Vec::new();
     flatten_headings(sections, 0, &mut headings);
     headings
@@ -600,7 +600,7 @@ fn status_label(status: &Status) -> &'static str {
     }
 }
 
-fn topic_abstract(topic: &ContextTopic) -> String {
+pub(crate) fn topic_abstract(topic: &ContextTopic) -> String {
     let source = if !topic.description().trim().is_empty() {
         Cow::Borrowed(topic.description())
     } else if let Some(section) = first_section_with_description(topic.sections()) {
@@ -676,7 +676,7 @@ fn section_bytes(section: &ContextSection) -> usize {
         + section.children().iter().map(section_bytes).sum::<usize>()
 }
 
-fn topic_warnings(topic: &ContextTopic) -> Vec<&'static str> {
+pub(crate) fn topic_warnings(topic: &ContextTopic) -> Vec<&'static str> {
     let bytes = content_bytes(topic);
     let mut warnings = Vec::new();
     if bytes > RECOMMENDED_CONTENT_BYTES {
