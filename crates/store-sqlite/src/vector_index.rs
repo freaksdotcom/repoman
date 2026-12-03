@@ -417,13 +417,24 @@ WHERE
                 CASE
                   WHEN e.domain = 'todo' THEN (
                     SELECT t.status FROM current_todos t WHERE t.repository_id = e.repository_id
-                      AND t.todo_id = e.record_id AND t.revision = e.record_revision)
+                      AND t.todo_id = e.record_id)
                   WHEN e.domain = 'context' THEN (
                     SELECT t.status FROM current_context_topics t WHERE t.repository_id = e.repository_id
-                      AND t.topic_id = e.record_id AND t.revision = e.record_revision)
+                      AND t.topic_id = e.record_id)
                   WHEN e.domain = 'plan' THEN (
                     SELECT t.status FROM current_plans t WHERE t.repository_id = e.repository_id
-                      AND t.plan_id = e.record_id AND t.revision = e.record_revision)
+                      AND t.plan_id = e.record_id)
+                END,
+                CASE
+                  WHEN e.domain = 'todo' THEN (
+                    SELECT t.revision FROM current_todos t WHERE t.repository_id = e.repository_id
+                      AND t.todo_id = e.record_id)
+                  WHEN e.domain = 'context' THEN (
+                    SELECT t.revision FROM current_context_topics t WHERE t.repository_id = e.repository_id
+                      AND t.topic_id = e.record_id)
+                  WHEN e.domain = 'plan' THEN (
+                    SELECT t.revision FROM current_plans t WHERE t.repository_id = e.repository_id
+                      AND t.plan_id = e.record_id)
                 END
              FROM (
                  SELECT rowid, distance FROM vec_chunks
@@ -443,6 +454,7 @@ WHERE
                 row.get::<_, String>(4)?,
                 row.get::<_, f64>(5)?,
                 row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<i64>>(7)?,
             ))
         };
         let query_json = serde_json::to_string(query)?;
@@ -459,8 +471,10 @@ WHERE
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut best: HashMap<(String, String, String), RawVectorHit> = HashMap::new();
-        for (domain, record_id, section_id, revision, text, distance, status) in rows {
-            if !include_terminal && status.as_deref() == Some("terminal") {
+        for (domain, record_id, section_id, revision, text, distance, status, current_revision) in
+            rows
+        {
+            if !include_terminal && (status.is_none() || status.as_deref() == Some("terminal")) {
                 continue;
             }
             let domain = LinkDomain::from_text(&domain).ok_or_else(|| {
@@ -484,7 +498,7 @@ WHERE
                 record_revision,
                 distance,
                 text,
-                stale: status.is_none(),
+                stale: current_revision != Some(revision),
             };
             match best.get(&key) {
                 Some(existing) if existing.distance <= hit.distance => {}
@@ -554,10 +568,10 @@ mod tests {
         }
     }
 
-    fn stored_chunk() -> StoredVectorChunk {
+    fn stored_chunk(record_id: &str) -> StoredVectorChunk {
         StoredVectorChunk {
             domain: LinkDomain::Todo,
-            record_id: "t1".to_owned(),
+            record_id: record_id.to_owned(),
             section_id: String::new(),
             chunk_index: 0,
             record_revision: Revision::FIRST,
@@ -567,6 +581,19 @@ mod tests {
             text: "Title".to_owned(),
             embedded_at: Utc::now(),
         }
+    }
+
+    fn save_indexed_todo(store: &mut SqliteStore, repository: &RepositoryKey, record_id: &str) {
+        store
+            .save_todo(
+                repository,
+                Todo::new(TodoId::new(record_id), "Title", Utc::now()),
+                None,
+            )
+            .unwrap();
+        store
+            .replace_vectors(repository, &vector_metadata(), &[stored_chunk(record_id)])
+            .unwrap();
     }
 
     #[test]
@@ -671,13 +698,84 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(
+        let hits = store
+            .search_vectors(&repository, &[1.0, 0.0], 5, None, true)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(!hits[0].stale);
+    }
+
+    #[test]
+    fn terminal_transition_after_index_is_excluded() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        save_indexed_todo(&mut store, &repository, "t1");
+
+        let mut todo = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .unwrap();
+        todo.set_status(Status::Active);
+        todo.touch(Utc::now());
+        store
+            .save_todo(&repository, todo, Some(Revision::FIRST))
+            .unwrap();
+
+        let mut todo = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .unwrap();
+        todo.set_status(Status::terminal(Utc::now(), TerminalReason::Completed));
+        todo.set_verification(Some("done".to_owned()));
+        todo.touch(Utc::now());
+        store
+            .save_todo(
+                &repository,
+                todo,
+                Some(Revision::FIRST.checked_next().unwrap()),
+            )
+            .unwrap();
+
+        assert!(
             store
-                .search_vectors(&repository, &[1.0, 0.0], 5, None, true)
+                .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
                 .unwrap()
-                .len(),
-            1
+                .is_empty()
         );
+        let hits = store
+            .search_vectors(&repository, &[1.0, 0.0], 5, None, true)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].stale);
+    }
+
+    #[test]
+    fn removed_transition_after_index_is_excluded() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        save_indexed_todo(&mut store, &repository, "t1");
+
+        let mut todo = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .unwrap();
+        todo.set_status(Status::terminal(Utc::now(), TerminalReason::Removed));
+        todo.touch(Utc::now());
+        store
+            .save_todo(&repository, todo, Some(Revision::FIRST))
+            .unwrap();
+
+        assert!(
+            store
+                .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
+                .unwrap()
+                .is_empty()
+        );
+        let hits = store
+            .search_vectors(&repository, &[1.0, 0.0], 5, None, true)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].stale);
     }
 
     #[test]
@@ -701,7 +799,7 @@ mod tests {
         let mut store = SqliteStore::open_in_memory().unwrap();
         let repository = RepositoryKey::new("repo1");
         store
-            .replace_vectors(&repository, &vector_metadata(), &[stored_chunk()])
+            .replace_vectors(&repository, &vector_metadata(), &[stored_chunk("t1")])
             .unwrap();
 
         store
@@ -746,7 +844,7 @@ mod tests {
         let mut store = SqliteStore::open_in_memory().unwrap();
         let repository = RepositoryKey::new("repo1");
         store
-            .replace_vectors(&repository, &vector_metadata(), &[stored_chunk()])
+            .replace_vectors(&repository, &vector_metadata(), &[stored_chunk("t1")])
             .unwrap();
         store
             .connection

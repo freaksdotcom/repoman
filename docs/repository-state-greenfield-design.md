@@ -538,9 +538,10 @@ max_document_bytes = 2048
 - `search --refresh` runs an incremental `index` before querying. Plain `search`
   uses the existing index and marks stale hits in its results. `vector status`
   reports the number of stale chunks.
-- Search joins `embedding_chunks` to the current views. A chunk whose
-  `record_revision` is not current, or whose record has no current snapshot
-  because it was removed, is returned with `stale: true`.
+- Search joins `embedding_chunks` to the current views by repository and record
+  ID. A chunk is stale when its record has no current snapshot or the current
+  revision differs from `record_revision`. Terminal and removed records are
+  excluded by default and included with `--terminal`.
 
 ### Search behavior
 
@@ -561,12 +562,13 @@ WHERE embedding MATCH ?
 ORDER BY distance;
 ```
 
-The KNN scan pre-filters by repository and domain. Freshness is checked after
-the scan by joining to the current views, because `record_revision` metadata is
-not updated on state edits. The query over-fetches
-`min(4096, max(N * 4, 64))` candidates, deduplicates by record keeping the best
-distance, and truncates to `N`. A scan that returns fewer than `N` unique
-record anchors returns fewer than `N` results.
+The KNN scan pre-filters by repository and domain. Freshness and terminal
+eligibility are checked after the scan by joining to the current views, because
+`record_revision` metadata is not updated on state edits. The query over-fetches
+`min(4096, max(N * 8, 64))` candidates, or `min(4096, max(N * 4, 64))` when
+terminal results are included. It deduplicates by record keeping the best
+distance, and truncates to `N`. A scan that returns fewer than `N` unique record
+anchors returns fewer than `N` results.
 
 Results return the domain, record ID, section ID, revision, distance, title,
 a text snippet, a `stale` flag, and the full matched chunk text when

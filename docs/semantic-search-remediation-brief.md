@@ -2,9 +2,9 @@
 
 Last updated: 2026-12-02
 Reviewed target: `main` at `160d8d3`
-Status: R1 implemented and committed as `a03de59` on 2026-12-02. R2 through R6
-and R8 remain pending. R7 is partially fixed because R1 replaced the index
-remediation messages.
+Status: R1 is committed as `a03de59` and R2 is implemented on 2026-12-02. R3
+through R6 and R8 remain pending. R7 is partially fixed because R1 replaced the
+index remediation messages.
 
 ## Purpose
 
@@ -13,7 +13,7 @@ and search paths into an implementation batch. The work is limited to the
 confirmed findings below. Do not fold in unrelated cleanup.
 
 Review evidence: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-and `cargo test --workspace` pass with 203 tests. The passing suite does not
+and `cargo test --workspace` pass with 205 tests. The passing suite does not
 cover the failure modes listed here.
 
 ## Decisions
@@ -83,10 +83,14 @@ unless `--all-repos` is supplied.
 
 Priority: medium. Files: `crates/store-sqlite/src/vector_index.rs`.
 
-Current behavior: the status subquery matches the indexed `record_revision`.
-After a record becomes terminal or is removed, the chunk's old revision no
-longer matches, status resolves to `None`, and the default filter drops only
-`Some("terminal")`. The stale chunk is returned.
+Status: implemented. Current status and revision resolve by repository and
+record ID. Terminal and removed records are excluded by default and included
+with `--terminal`.
+
+Original behavior: the status subquery matched the indexed `record_revision`.
+After a record became terminal or was removed, the chunk's old revision no
+longer matched, status resolved to `None`, and the default filter dropped only
+`Some("terminal")`. The stale chunk was returned.
 
 Required behavior:
 
@@ -94,7 +98,8 @@ Required behavior:
   revision.
 - Treat a missing current row as removed. Exclude both removed and terminal
   records unless terminal results are requested.
-- Compute `stale` from a revision mismatch, not from a missing status.
+- Set `stale` when the current revision is absent or differs from the indexed
+  revision.
 
 Acceptance: index a record, then complete it. Default search excludes it and
 `stale` is still reported correctly. Repeat with removal.
@@ -223,7 +228,7 @@ Add or update regression tests for each defect:
 | `query_validation_requires_an_initialized_index` | Search against an index that has never been built |
 | `query_validation_requires_the_vector_table` | Search when vector metadata exists but the vector table does not |
 | `terminal_transition_after_index_is_excluded` | Terminal record leaking through the default filter |
-| `removed_record_after_index_is_excluded` | Removed record leaking through the default filter |
+| `removed_transition_after_index_is_excluded` | Removed record leaking through the default filter |
 | `changed_revision_is_skipped_during_write` | Embedding written for a revision changed during provider latency |
 | `failed_all_repo_reindex_preserves_previous_index` | Destructive reindex failure leaving no usable index |
 | `duplicate_embedding_indexes_are_rejected` | Empty vector accepted from malformed provider output |
