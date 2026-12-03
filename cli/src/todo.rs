@@ -52,8 +52,6 @@ pub enum TodoCommand {
     Remove(StubArgs),
     /// Restore a removed task. Not implemented yet.
     Restore(StubArgs),
-    /// Validate task history. Not implemented yet.
-    Validate(StubArgs),
 }
 
 /// Arguments shared by `read`, `show`, and `list`.
@@ -156,7 +154,6 @@ pub fn run(
         TodoCommand::Reopen(_) => stub("reopen"),
         TodoCommand::Remove(_) => stub("remove"),
         TodoCommand::Restore(_) => stub("restore"),
-        TodoCommand::Validate(_) => stub("validate"),
     }
 }
 

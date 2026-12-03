@@ -33,8 +33,6 @@ pub enum ContextCommand {
     Sections(SectionsArgs),
     /// Inspect one complete context topic record.
     Inspect(InspectArgs),
-    /// Validate context history. Not implemented yet.
-    Validate(StubArgs),
     /// Create or update a context topic. Not implemented yet.
     Put(StubArgs),
     /// Remove a context topic. Not implemented yet.
@@ -123,7 +121,6 @@ pub fn run(
         ContextCommand::Read(args) => run_read(repo, db, json, all_repos, args),
         ContextCommand::Sections(args) => run_sections(repo, db, json, all_repos, args),
         ContextCommand::Inspect(args) => run_inspect(repo, db, all_repos, args),
-        ContextCommand::Validate(_) => stub("validate"),
         ContextCommand::Put(_) => stub("put"),
         ContextCommand::Remove(_) => stub("remove"),
         ContextCommand::MigrateMarkdown(_) => stub("migrate-markdown"),
