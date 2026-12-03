@@ -134,6 +134,15 @@ pub trait RecordStore {
         filter: &RecordFilter,
     ) -> Result<Vec<ContextTopic>, Self::Error>;
 
+    /// Lists current links matching `filter`.
+    ///
+    /// Tombstones are included only when `filter.include_removed` is set.
+    fn links(
+        &self,
+        repository: &RepositoryKey,
+        filter: &RecordFilter,
+    ) -> Result<Vec<Link>, Self::Error>;
+
     /// Returns current live links whose source is `record`.
     fn links_from(
         &self,

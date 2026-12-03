@@ -117,6 +117,30 @@ impl RecordStore for ImportedArchive {
         Ok(result)
     }
 
+    fn links(
+        &self,
+        repository: &RepositoryKey,
+        filter: &RecordFilter,
+    ) -> Result<Vec<Link>, Self::Error> {
+        let mut result = Vec::new();
+        for record in &self.links {
+            if !record.current || record.repository_key != repository.as_str() {
+                continue;
+            }
+            if !filter.include_removed && record.record.meta().status().is_removed() {
+                continue;
+            }
+            if !filter.matches_schedule(record.record.meta().status().review_after()) {
+                continue;
+            }
+            result.push(record.record.clone());
+            if filter.limit.is_some_and(|limit| result.len() >= limit) {
+                break;
+            }
+        }
+        Ok(result)
+    }
+
     fn links_from(
         &self,
         repository: &RepositoryKey,

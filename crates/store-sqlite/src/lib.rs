@@ -17,9 +17,9 @@ use thiserror::Error;
 
 use repository_state_domain::{
     BlockReason, BlockedState, ChangeAction, ContextSection, ContextTopic, Link, LinkDomain,
-    LinkId, LinkType, Plan, PlanId, PlanMode, PlanStep, RecordMeta, RecordRef, RecordTags,
-    RepositoryKey, Revision, StateError, StateErrorCode, Status, TerminalReason, Todo, TodoId,
-    TopicId,
+    LinkId, LinkType, Plan, PlanId, PlanMode, PlanStep, RecordInfo, RecordMeta, RecordRef,
+    RecordTags, RepositoryKey, Revision, StateError, StateErrorCode, Status, TerminalReason, Todo,
+    TodoId, TopicId,
 };
 use repository_state_store::{
     ImportChange, ImportSnapshot, ImportSummary, RecordFilter, RecordStore, SearchHit,
@@ -401,6 +401,36 @@ impl RecordStore for SqliteStore {
             contexts.truncate(limit);
         }
         Ok(contexts)
+    }
+
+    fn links(
+        &self,
+        repository: &RepositoryKey,
+        filter: &RecordFilter,
+    ) -> Result<Vec<Link>, Self::Error> {
+        let Some(repository_id) = self.repository_id(repository)? else {
+            return Ok(Vec::new());
+        };
+        let query = if filter.include_removed {
+            format!("SELECT {LINK_COLUMNS} FROM current_links WHERE repository_id = ?1")
+        } else {
+            format!(
+                "SELECT {LINK_COLUMNS} FROM current_links WHERE repository_id = ?1 AND status <> 'terminal'"
+            )
+        };
+        let mut statement = self.connection.prepare(&query)?;
+        let rows = statement
+            .query_map(params![repository_id], link_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut links = rows
+            .into_iter()
+            .map(link_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        links.retain(|link| filter.matches_schedule(link.status().review_after()));
+        if let Some(limit) = filter.limit {
+            links.truncate(limit);
+        }
+        Ok(links)
     }
 
     fn links_from(
@@ -1814,6 +1844,13 @@ mod tests {
         assert_eq!(context.sections().len(), 1);
         assert_eq!(store.links_from(&repository, &source).unwrap().len(), 1);
         assert_eq!(store.links_to(&repository, &target).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .links(&repository, &RecordFilter::default())
+                .unwrap()
+                .len(),
+            1
+        );
 
         assert_eq!(
             store
@@ -2100,6 +2137,25 @@ mod tests {
         assert_eq!(removed.meta().revision().get(), 2);
         assert!(store.links_from(&repository, &source).unwrap().is_empty());
         assert!(store.links_to(&repository, &target).unwrap().is_empty());
+        assert!(
+            store
+                .links(&repository, &RecordFilter::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .links(
+                    &repository,
+                    &RecordFilter {
+                        include_removed: true,
+                        ..RecordFilter::default()
+                    },
+                )
+                .unwrap()
+                .len(),
+            1
+        );
 
         let mut restored = removed;
         restored.set_status(Status::Active);
@@ -2113,6 +2169,13 @@ mod tests {
             .unwrap();
         assert_eq!(restored.meta().revision().get(), 3);
         assert_eq!(store.links_from(&repository, &source).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .links(&repository, &RecordFilter::default())
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
