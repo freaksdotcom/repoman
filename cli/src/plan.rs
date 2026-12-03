@@ -41,8 +41,8 @@ pub enum PlanCommand {
     Cancel(StubArgs),
     /// Complete a plan. Not implemented yet.
     Complete(StubArgs),
-    /// Remove a plan. Not implemented yet.
-    Remove(StubArgs),
+    /// Remove a live plan.
+    Remove(RemoveArgs),
     /// Restore a removed plan. Not implemented yet.
     Restore(StubArgs),
     /// Manage plan steps. Not implemented yet.
@@ -92,6 +92,16 @@ pub struct StubArgs {
     pub args: Vec<String>,
 }
 
+/// Arguments for `plans remove`.
+#[derive(Debug, Args)]
+pub struct RemoveArgs {
+    /// Exact plan ID.
+    pub plan_id: String,
+    /// Confirm the removal.
+    #[arg(long)]
+    pub approved: bool,
+}
+
 struct Entry {
     repository_key: RepositoryKey,
     plan: Plan,
@@ -117,7 +127,7 @@ pub fn run(
         PlanCommand::Resume(_) => stub("resume"),
         PlanCommand::Cancel(_) => stub("cancel"),
         PlanCommand::Complete(_) => stub("complete"),
-        PlanCommand::Remove(_) => stub("remove"),
+        PlanCommand::Remove(args) => run_remove(repo, db, json, args),
         PlanCommand::Restore(_) => stub("restore"),
         PlanCommand::Step(_) => stub("step"),
     }
@@ -175,6 +185,53 @@ fn run_read(
         ))?)
     } else {
         write_stdout(&human_plan(&plan))
+    }
+}
+
+fn run_remove(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: RemoveArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let plan = remove_plan(&mut store, &repository_key, &args)?;
+    write_plan_result(&store, &repository_key, &plan, json, "removed")
+}
+
+fn remove_plan(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: &RemoveArgs,
+) -> anyhow::Result<Plan> {
+    if !args.approved {
+        bail!("remove requires explicit approval via --approved");
+    }
+    let current = load_plan(store, repository, &args.plan_id, false)?;
+    if current.status().is_terminal() {
+        bail!("only live plans can be removed");
+    }
+    let revision = current.meta().revision();
+    let mut plan = current;
+    plan.mark_removed(Utc::now());
+    Ok(store.save_plan(repository, plan, Some(revision))?)
+}
+
+fn write_plan_result(
+    store: &SqliteStore,
+    repository: &RepositoryKey,
+    plan: &Plan,
+    json: bool,
+    action: &str,
+) -> anyhow::Result<()> {
+    if json {
+        let links = store.links_from(repository, &RecordRef::plan(plan.id()))?;
+        write_stdout(&serde_json::to_string_pretty(&plan_record(
+            plan, None, &links,
+        ))?)
+    } else {
+        write_stdout(&format!("{action} {}  {}\n", plan.id(), plan.title()))
     }
 }
 
@@ -589,6 +646,13 @@ mod tests {
         plan
     }
 
+    fn remove_args(plan_id: &str, approved: bool) -> RemoveArgs {
+        RemoveArgs {
+            plan_id: plan_id.to_owned(),
+            approved,
+        }
+    }
+
     #[test]
     fn default_filter_hides_removed_but_keeps_completed() {
         let open = plan("open", Status::Open);
@@ -715,5 +779,35 @@ mod tests {
             plan_status_label(&Status::terminal(at(1), TerminalReason::Skipped)),
             "removed"
         );
+    }
+
+    #[test]
+    fn remove_requires_approval_and_a_live_plan() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let mut live = Plan::new(PlanId::new("p1"), "Plan", "Objective", at(0));
+        live.set_status(Status::Active);
+        live.set_started_at(Some(at(0)));
+        store.save_plan(&repository, live, None).unwrap();
+
+        assert!(remove_plan(&mut store, &repository, &remove_args("p1", false)).is_err());
+        let removed = remove_plan(&mut store, &repository, &remove_args("p1", true)).unwrap();
+        assert!(removed.status().is_removed());
+        assert_eq!(removed.meta().revision().get(), 2);
+        assert!(remove_plan(&mut store, &repository, &remove_args("p1", true)).is_err());
+    }
+
+    #[test]
+    fn remove_rejects_completed_plans() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let mut completed = Plan::new(PlanId::new("p1"), "Plan", "Objective", at(0));
+        completed.set_status(Status::Active);
+        completed.set_started_at(Some(at(0)));
+        completed.mark_completed(at(1));
+        completed.set_verification(Some("verified".to_owned()));
+        store.save_plan(&repository, completed, None).unwrap();
+
+        assert!(remove_plan(&mut store, &repository, &remove_args("p1", true)).is_err());
     }
 }
