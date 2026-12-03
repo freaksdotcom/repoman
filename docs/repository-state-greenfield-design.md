@@ -642,6 +642,10 @@ database path is supplied, the importer persists through `SqliteStore::import`.
   sections are deleted from the next snapshot; new sections require new IDs.
 - Section and topic fields are private. IDs are immutable, and the section tree
   changes only through the section and topic mutators.
+- `context add` and `context edit` accept a JSON document containing `title`,
+  `description`, optional `last_verified_at`, `tags`, and the ordered
+  `sections` tree. Add sets creation metadata and active status; edit preserves
+  status and revision history while replacing content fields.
 - Duplicate headings are allowed when section IDs differ.
 - `last_verified_at` records the most recent explicit verification date. It is
   optional and independent of `updated_at`, which changes on every edit.
@@ -727,7 +731,7 @@ repository-state todo [list|read|show] [TASK_ID] [--status STATUS]...
                        [--due-by TIMESTAMP] [--limit N] [--cursor CURSOR]
                        [--fields FIELDS] [--json]
 repository-state todo add|edit|claim|block|resume|complete|reopen|remove|restore
-repository-state context read|list|put|remove|restore|history
+repository-state context add|edit|read|list|sections|inspect|remove|restore|history
 repository-state plans add|edit|start|block|step|complete|cancel|remove|restore|
                        read|list|history
 repository-state link add|remove|list

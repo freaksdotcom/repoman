@@ -1,10 +1,12 @@
 //! `repository-state context` command.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, bail};
+use anyhow::{Context, anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use repository_state_domain::{
@@ -13,7 +15,7 @@ use repository_state_domain::{
 };
 use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::output::write_stdout;
 use crate::store::{open_existing, resolve_repository_key};
@@ -32,8 +34,10 @@ pub enum ContextCommand {
     Sections(SectionsArgs),
     /// Inspect one complete context topic record.
     Inspect(InspectArgs),
-    /// Create or update a context topic. Not implemented yet.
-    Put(StubArgs),
+    /// Add a context topic from a JSON document.
+    Add(WriteArgs),
+    /// Edit a context topic from a JSON document.
+    Edit(WriteArgs),
     /// Remove a context topic. Not implemented yet.
     Remove(StubArgs),
 }
@@ -92,6 +96,32 @@ pub struct InspectArgs {
     pub include_removed: bool,
 }
 
+/// Arguments for `context add` and `context edit`.
+#[derive(Debug, Args)]
+pub struct WriteArgs {
+    /// Exact topic ID.
+    pub topic_id: String,
+    /// JSON document to read, or `-` for stdin.
+    #[arg(long)]
+    pub file: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ContextDocument {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    last_verified_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    sections: Vec<ContextSection>,
+}
+
 /// Arguments for commands that are parsed but not implemented yet.
 #[derive(Debug, Args)]
 pub struct StubArgs {
@@ -117,7 +147,8 @@ pub fn run(
         ContextCommand::Read(args) => run_read(repo, db, json, all_repos, args),
         ContextCommand::Sections(args) => run_sections(repo, db, json, all_repos, args),
         ContextCommand::Inspect(args) => run_inspect(repo, db, all_repos, args),
-        ContextCommand::Put(_) => stub("put"),
+        ContextCommand::Add(args) => run_add(repo, db, json, all_repos, args),
+        ContextCommand::Edit(args) => run_edit(repo, db, json, all_repos, args),
         ContextCommand::Remove(_) => stub("remove"),
     }
 }
@@ -255,6 +286,203 @@ fn run_sections(
         write_stdout(&human_sections(&headings))?;
     }
     Ok(())
+}
+
+fn run_add(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    all_repos: bool,
+    args: WriteArgs,
+) -> anyhow::Result<()> {
+    if all_repos {
+        bail!("--all-repos cannot be used with context add");
+    }
+    validate_topic_id(&args.topic_id)?;
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    if store
+        .context(&repository_key, &TopicId::new(&args.topic_id))?
+        .is_some()
+    {
+        bail!("context topic already exists: {}", args.topic_id);
+    }
+    let document = read_document(&args.file)?;
+    let topic = topic_from_document(&args.topic_id, document, Utc::now())?;
+    let topic = store.save_context(&repository_key, topic, None)?;
+    write_topic_result(&store, &repository_key, &topic, json, "added")
+}
+
+fn run_edit(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    all_repos: bool,
+    args: WriteArgs,
+) -> anyhow::Result<()> {
+    if all_repos {
+        bail!("--all-repos cannot be used with context edit");
+    }
+    validate_topic_id(&args.topic_id)?;
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let current = load_topic(&store, &repository_key, &args.topic_id, false)?;
+    let document = read_document(&args.file)?;
+    let mut topic = current.clone();
+    apply_document(&mut topic, &args.topic_id, document)?;
+    if topic == current {
+        bail!("context topic is unchanged: {}", args.topic_id);
+    }
+    let revision = current.meta().revision();
+    topic.touch(Utc::now());
+    let topic = store.save_context(&repository_key, topic, Some(revision))?;
+    write_topic_result(&store, &repository_key, &topic, json, "edited")
+}
+
+fn read_document(path: &str) -> anyhow::Result<ContextDocument> {
+    let content = if path == "-" {
+        let mut content = String::new();
+        std::io::stdin()
+            .read_to_string(&mut content)
+            .context("read context JSON from stdin")?;
+        content
+    } else {
+        std::fs::read_to_string(path).with_context(|| format!("read context JSON {path}"))?
+    };
+    serde_json::from_str(&content).with_context(|| format!("parse context JSON from {path}"))
+}
+
+fn topic_from_document(
+    topic_id: &str,
+    document: ContextDocument,
+    created_at: DateTime<Utc>,
+) -> anyhow::Result<ContextTopic> {
+    validate_document_id(document.id.as_deref(), topic_id)?;
+    let title = document_title(topic_id, document.title)?;
+    let tags = document_tags(document.tags)?;
+    validate_sections(&document.sections)?;
+    let mut topic = ContextTopic::new(
+        TopicId::new(topic_id),
+        title,
+        document.description,
+        created_at,
+    );
+    topic.set_last_verified_at(document.last_verified_at);
+    topic.set_sections(document.sections);
+    topic.set_tags(tags);
+    Ok(topic)
+}
+
+fn apply_document(
+    topic: &mut ContextTopic,
+    topic_id: &str,
+    document: ContextDocument,
+) -> anyhow::Result<()> {
+    validate_document_id(document.id.as_deref(), topic_id)?;
+    let title = document_title(topic_id, document.title)?;
+    let tags = document_tags(document.tags)?;
+    validate_sections(&document.sections)?;
+    topic.set_title(title);
+    topic.set_description(document.description);
+    topic.set_last_verified_at(document.last_verified_at);
+    topic.set_sections(document.sections);
+    topic.set_tags(tags);
+    Ok(())
+}
+
+fn validate_document_id(id: Option<&str>, topic_id: &str) -> anyhow::Result<()> {
+    if let Some(id) = id
+        && id != topic_id
+    {
+        bail!("document ID {id:?} does not match topic ID {topic_id:?}");
+    }
+    Ok(())
+}
+
+fn document_title(topic_id: &str, title: Option<String>) -> anyhow::Result<String> {
+    let title = title.unwrap_or_else(|| topic_id.to_owned());
+    let title = title.trim();
+    if !(1..=200).contains(&title.chars().count()) {
+        bail!("title must contain 1-200 characters");
+    }
+    Ok(title.to_owned())
+}
+
+fn document_tags(tags: Vec<String>) -> anyhow::Result<Tags> {
+    let tags = Tags::try_from(tags)?;
+    if tags.len() > 32 {
+        bail!("a context topic may carry at most 32 tags");
+    }
+    Ok(tags)
+}
+
+fn validate_sections(sections: &[ContextSection]) -> anyhow::Result<()> {
+    let mut count = 0;
+    let mut total_bytes = 0;
+    let mut ids = HashSet::new();
+    validate_section_tree(sections, &mut count, &mut total_bytes, &mut ids)?;
+    if count > 100 {
+        bail!("a context topic may contain at most 100 sections");
+    }
+    if total_bytes > 1024 * 1024 {
+        bail!("context section text exceeds 1 MiB");
+    }
+    Ok(())
+}
+
+fn validate_section_tree(
+    sections: &[ContextSection],
+    count: &mut usize,
+    total_bytes: &mut usize,
+    ids: &mut HashSet<String>,
+) -> anyhow::Result<()> {
+    for section in sections {
+        *count += 1;
+        if section.id().as_str().is_empty() {
+            bail!("section IDs must be non-empty");
+        }
+        if !ids.insert(section.id().as_str().to_owned()) {
+            bail!("duplicate section ID: {}", section.id());
+        }
+        let bytes = section.description().len();
+        if bytes > 256 * 1024 {
+            bail!("section {} exceeds 256 KiB", section.id());
+        }
+        *total_bytes += bytes;
+        validate_section_tree(section.children(), count, total_bytes, ids)?;
+    }
+    Ok(())
+}
+
+fn validate_topic_id(value: &str) -> anyhow::Result<()> {
+    let bytes = value.as_bytes();
+    let valid = (1..=64).contains(&bytes.len())
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-');
+    if valid {
+        Ok(())
+    } else {
+        bail!("topic ID must contain 1-64 lowercase letters, digits, or internal hyphens")
+    }
+}
+
+fn write_topic_result(
+    store: &SqliteStore,
+    repository: &RepositoryKey,
+    topic: &ContextTopic,
+    json: bool,
+    action: &str,
+) -> anyhow::Result<()> {
+    if json {
+        write_stdout(&serde_json::to_string_pretty(&topic_json(
+            store, repository, topic,
+        )?)?)
+    } else {
+        write_stdout(&format!("{action} {}  {}\n", topic.id(), topic.title()))
+    }
 }
 
 fn load_topic(
@@ -728,6 +956,96 @@ mod tests {
             sections,
             at(0),
         )
+    }
+
+    #[test]
+    fn json_document_accepts_inspect_shape_and_normalizes_tags() {
+        let document: ContextDocument = serde_json::from_value(serde_json::json!({
+            "id": "topic",
+            "revision": 3,
+            "title": "Title",
+            "status": "active",
+            "created_at": "2026-08-14T00:00:00Z",
+            "updated_at": "2026-08-14T00:00:00Z",
+            "started_at": null,
+            "description": "Body",
+            "last_verified_at": "2026-08-16T00:00:00Z",
+            "tags": ["Backend Ops"],
+            "sections": [{
+                "id": "s1",
+                "heading": "Heading",
+                "description": "Section body",
+                "children": [{
+                    "id": "s2",
+                    "heading": "Child",
+                    "description": "",
+                    "children": []
+                }]
+            }],
+            "links": []
+        }))
+        .unwrap();
+        let topic = topic_from_document("topic", document, at(0)).unwrap();
+        assert_eq!(topic.title(), "Title");
+        assert_eq!(topic.description(), "Body");
+        assert_eq!(
+            topic.last_verified_at(),
+            Some(
+                DateTime::parse_from_rfc3339("2026-08-16T00:00:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc)
+            )
+        );
+        assert_eq!(
+            topic.tags().iter().map(String::as_str).collect::<Vec<_>>(),
+            ["backend-ops"]
+        );
+        assert_eq!(topic.sections().len(), 1);
+        assert_eq!(topic.sections()[0].children().len(), 1);
+    }
+
+    #[test]
+    fn json_document_rejects_id_mismatches_and_duplicate_section_ids() {
+        let mismatch = ContextDocument {
+            id: Some("other".to_owned()),
+            title: Some("Title".to_owned()),
+            description: String::new(),
+            last_verified_at: None,
+            tags: Vec::new(),
+            sections: Vec::new(),
+        };
+        assert!(topic_from_document("topic", mismatch, at(0)).is_err());
+
+        let duplicate = ContextDocument {
+            id: Some("topic".to_owned()),
+            title: Some("Title".to_owned()),
+            description: String::new(),
+            last_verified_at: None,
+            tags: Vec::new(),
+            sections: vec![
+                ContextSection::new(SectionId::new("same"), "One", ""),
+                ContextSection::new(SectionId::new("same"), "Two", ""),
+            ],
+        };
+        assert!(topic_from_document("topic", duplicate, at(0)).is_err());
+    }
+
+    #[test]
+    fn applying_a_document_preserves_topic_status() {
+        let mut current = topic("Old", Vec::new());
+        current.set_status(Status::Blocked(Default::default()));
+        let document = ContextDocument {
+            id: Some("topic".to_owned()),
+            title: Some("New title".to_owned()),
+            description: "New body".to_owned(),
+            last_verified_at: None,
+            tags: Vec::new(),
+            sections: Vec::new(),
+        };
+        apply_document(&mut current, "topic", document).unwrap();
+        assert_eq!(current.title(), "New title");
+        assert_eq!(current.description(), "New body");
+        assert_eq!(current.status(), &Status::Blocked(Default::default()));
     }
 
     #[test]
