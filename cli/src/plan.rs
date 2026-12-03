@@ -7,7 +7,8 @@ use anyhow::{anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use repository_state_domain::{
-    Link, Plan, PlanId, RecordInfo, RecordRef, RecordTags, RepositoryKey, Status,
+    Link, Plan, PlanId, PlanMode, PlanStep, RecordInfo, RecordRef, RecordTags, RepositoryKey,
+    Status, StepId,
 };
 use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
@@ -45,8 +46,8 @@ pub enum PlanCommand {
     Remove(RemoveArgs),
     /// Restore a removed plan. Not implemented yet.
     Restore(StubArgs),
-    /// Manage plan steps. Not implemented yet.
-    Step(StubArgs),
+    /// Manage plan steps.
+    Step(StepArgs),
 }
 
 /// Arguments for `plans read` and `plans show`.
@@ -102,6 +103,100 @@ pub struct RemoveArgs {
     pub approved: bool,
 }
 
+/// Arguments for the nested `plans step` command.
+#[derive(Debug, Args)]
+pub struct StepArgs {
+    #[command(subcommand)]
+    pub command: StepCommand,
+}
+
+/// Plan step subcommands.
+#[derive(Debug, Subcommand)]
+pub enum StepCommand {
+    /// Add a step.
+    Add(StepAddArgs),
+    /// Edit step text fields.
+    Edit(StepEditArgs),
+    /// Remove a pending step.
+    Remove(StepEventArgs),
+    /// Reorder a pending step.
+    Reorder(StepReorderArgs),
+    /// Start a pending step.
+    Start(StepEventArgs),
+    /// Complete an active step.
+    Complete(StepCompleteArgs),
+    /// Skip a pending or active step.
+    Skip(StepCompleteArgs),
+}
+
+/// Arguments for `plans step add`.
+#[derive(Debug, Args)]
+pub struct StepAddArgs {
+    /// Exact plan ID.
+    pub plan_id: String,
+    /// Step ID.
+    pub step_id: String,
+    /// Step instructions.
+    pub description: String,
+    /// Explicit step title. Defaults to the first description line.
+    #[arg(long)]
+    pub title: Option<String>,
+}
+
+/// Arguments for `plans step edit`.
+#[derive(Debug, Args)]
+pub struct StepEditArgs {
+    /// Exact plan ID.
+    pub plan_id: String,
+    /// Step ID.
+    pub step_id: String,
+    /// Replacement step title.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Replacement step instructions.
+    #[arg(long)]
+    pub description: Option<String>,
+    /// Replacement verification or skip reason.
+    #[arg(long)]
+    pub verification: Option<String>,
+    /// Clear verification.
+    #[arg(long)]
+    pub clear_verification: bool,
+}
+
+/// Arguments for step actions that need only a plan and step ID.
+#[derive(Debug, Args)]
+pub struct StepEventArgs {
+    /// Exact plan ID.
+    pub plan_id: String,
+    /// Step ID.
+    pub step_id: String,
+}
+
+/// Arguments for `plans step reorder`.
+#[derive(Debug, Args)]
+pub struct StepReorderArgs {
+    /// Exact plan ID.
+    pub plan_id: String,
+    /// Step ID.
+    pub step_id: String,
+    /// One-based target position.
+    #[arg(long)]
+    pub position: usize,
+}
+
+/// Arguments for `plans step complete` and `plans step skip`.
+#[derive(Debug, Args)]
+pub struct StepCompleteArgs {
+    /// Exact plan ID.
+    pub plan_id: String,
+    /// Step ID.
+    pub step_id: String,
+    /// Optional verification or skip reason.
+    #[arg(long)]
+    pub verification: Option<String>,
+}
+
 struct Entry {
     repository_key: RepositoryKey,
     plan: Plan,
@@ -129,7 +224,7 @@ pub fn run(
         PlanCommand::Complete(_) => stub("complete"),
         PlanCommand::Remove(args) => run_remove(repo, db, json, args),
         PlanCommand::Restore(_) => stub("restore"),
-        PlanCommand::Step(_) => stub("step"),
+        PlanCommand::Step(args) => run_step(repo, db, json, all_repos, args),
     }
 }
 
@@ -232,6 +327,371 @@ fn write_plan_result(
         ))?)
     } else {
         write_stdout(&format!("{action} {}  {}\n", plan.id(), plan.title()))
+    }
+}
+
+fn run_step(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    all_repos: bool,
+    args: StepArgs,
+) -> anyhow::Result<()> {
+    if all_repos {
+        bail!("--all-repos cannot be used with plans step");
+    }
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let (plan, action, step_id) = match args.command {
+        StepCommand::Add(args) => {
+            let step_id = args.step_id.clone();
+            (
+                step_add(&mut store, &repository_key, args)?,
+                "step added",
+                step_id,
+            )
+        }
+        StepCommand::Edit(args) => {
+            let step_id = args.step_id.clone();
+            (
+                step_edit(&mut store, &repository_key, args)?,
+                "step edited",
+                step_id,
+            )
+        }
+        StepCommand::Remove(args) => {
+            let step_id = args.step_id.clone();
+            (
+                step_remove(&mut store, &repository_key, args)?,
+                "step removed",
+                step_id,
+            )
+        }
+        StepCommand::Reorder(args) => {
+            let step_id = args.step_id.clone();
+            (
+                step_reorder(&mut store, &repository_key, args)?,
+                "step reordered",
+                step_id,
+            )
+        }
+        StepCommand::Start(args) => {
+            let step_id = args.step_id.clone();
+            (
+                step_start(&mut store, &repository_key, args)?,
+                "step started",
+                step_id,
+            )
+        }
+        StepCommand::Complete(args) => {
+            let step_id = args.step_id.clone();
+            (
+                step_complete(&mut store, &repository_key, args)?,
+                "step completed",
+                step_id,
+            )
+        }
+        StepCommand::Skip(args) => {
+            let step_id = args.step_id.clone();
+            (
+                step_skip(&mut store, &repository_key, args)?,
+                "step skipped",
+                step_id,
+            )
+        }
+    };
+    write_step_result(&store, &repository_key, &plan, json, action, &step_id)
+}
+
+fn step_add(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: StepAddArgs,
+) -> anyhow::Result<Plan> {
+    let mut plan = load_plan(store, repository, &args.plan_id, false)?;
+    ensure_step_structure_mutable(&plan)?;
+    validate_step_id(&args.step_id)?;
+    if plan.step(&StepId::new(&args.step_id)).is_some() {
+        bail!("step ID already exists: {}", args.step_id);
+    }
+    let description = validate_step_description(&args.description)?;
+    let now = Utc::now();
+    let title = match args.title.as_deref() {
+        Some(title) => validate_step_title(title)?,
+        None => derive_step_title(&description, &args.step_id),
+    };
+    plan.add_step(PlanStep::new(
+        StepId::new(&args.step_id),
+        title,
+        description,
+        now,
+    ));
+    plan.touch(now);
+    save_plan_checked(store, repository, plan)
+}
+
+fn step_edit(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: StepEditArgs,
+) -> anyhow::Result<Plan> {
+    if args.title.is_none()
+        && args.description.is_none()
+        && args.verification.is_none()
+        && !args.clear_verification
+    {
+        bail!("step edit requires at least one changed field");
+    }
+    let mut plan = load_plan(store, repository, &args.plan_id, false)?;
+    if plan.status().is_terminal() {
+        bail!("step fields cannot be edited on a terminal plan");
+    }
+    let step_id = StepId::new(&args.step_id);
+    let before = plan
+        .step(&step_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("step does not exist: {}", args.step_id))?;
+    let now = Utc::now();
+    let step = plan.step_mut(&step_id).expect("step exists");
+    if let Some(title) = args.title.as_deref() {
+        step.set_title(validate_step_title(title)?);
+    }
+    if let Some(description) = args.description.as_deref() {
+        let description = validate_step_description(description)?;
+        step.set_description(description);
+    }
+    if let Some(verification) = args.verification.as_deref() {
+        step.set_verification(optional_text(Some(verification)));
+    }
+    if args.clear_verification {
+        step.set_verification(None);
+    }
+    if step == &before {
+        bail!("step is unchanged: {}", args.step_id);
+    }
+    step.touch(now);
+    plan.touch(now);
+    save_plan_checked(store, repository, plan)
+}
+
+fn step_remove(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: StepEventArgs,
+) -> anyhow::Result<Plan> {
+    let mut plan = load_plan(store, repository, &args.plan_id, false)?;
+    ensure_step_structure_mutable(&plan)?;
+    let step = plan
+        .step(&StepId::new(&args.step_id))
+        .ok_or_else(|| anyhow!("step does not exist: {}", args.step_id))?;
+    if !is_pending(step.status()) {
+        bail!("started or terminal steps cannot be removed");
+    }
+    plan.remove_step(&StepId::new(&args.step_id));
+    plan.touch(Utc::now());
+    save_plan_checked(store, repository, plan)
+}
+
+fn step_reorder(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: StepReorderArgs,
+) -> anyhow::Result<Plan> {
+    let mut plan = load_plan(store, repository, &args.plan_id, false)?;
+    ensure_step_structure_mutable(&plan)?;
+    let step_id = StepId::new(&args.step_id);
+    let step = plan
+        .step(&step_id)
+        .ok_or_else(|| anyhow!("step does not exist: {}", args.step_id))?;
+    if !is_pending(step.status()) {
+        bail!("only pending steps can be reordered");
+    }
+    let len = plan.steps().len();
+    if args.position == 0 || args.position > len {
+        bail!("step position is outside the plan");
+    }
+    let mut steps = plan.steps().to_vec();
+    let index = steps
+        .iter()
+        .position(|step| step.id() == &step_id)
+        .expect("step exists");
+    let step = steps.remove(index);
+    steps.insert(args.position - 1, step);
+    plan.set_steps(steps);
+    plan.touch(Utc::now());
+    save_plan_checked(store, repository, plan)
+}
+
+fn step_start(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: StepEventArgs,
+) -> anyhow::Result<Plan> {
+    let mut plan = load_plan(store, repository, &args.plan_id, false)?;
+    ensure_plan_active(&plan)?;
+    let now = Utc::now();
+    let step = plan
+        .step_mut(&StepId::new(&args.step_id))
+        .ok_or_else(|| anyhow!("step does not exist: {}", args.step_id))?;
+    if !is_pending(step.status()) {
+        bail!("only pending steps can be started");
+    }
+    step.set_status(Status::Active);
+    step.set_started_at(Some(now));
+    step.touch(now);
+    plan.touch(now);
+    save_plan_checked(store, repository, plan)
+}
+
+fn step_complete(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: StepCompleteArgs,
+) -> anyhow::Result<Plan> {
+    let mut plan = load_plan(store, repository, &args.plan_id, false)?;
+    ensure_plan_active(&plan)?;
+    let verification = optional_text(args.verification.as_deref());
+    let now = Utc::now();
+    let step = plan
+        .step_mut(&StepId::new(&args.step_id))
+        .ok_or_else(|| anyhow!("step does not exist: {}", args.step_id))?;
+    if step.status() != &Status::Active {
+        bail!("only active steps can be completed");
+    }
+    step.set_verification(verification);
+    step.mark_completed(now);
+    plan.touch(now);
+    save_plan_checked(store, repository, plan)
+}
+
+fn step_skip(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: StepCompleteArgs,
+) -> anyhow::Result<Plan> {
+    let mut plan = load_plan(store, repository, &args.plan_id, false)?;
+    ensure_plan_active(&plan)?;
+    let verification = optional_text(args.verification.as_deref());
+    let now = Utc::now();
+    let step = plan
+        .step_mut(&StepId::new(&args.step_id))
+        .ok_or_else(|| anyhow!("step does not exist: {}", args.step_id))?;
+    if !is_pending(step.status()) && step.status() != &Status::Active {
+        bail!("only pending or active steps can be skipped");
+    }
+    if step.meta().started_at().is_none() {
+        step.set_started_at(Some(now));
+    }
+    step.set_verification(verification);
+    step.mark_skipped(now);
+    plan.touch(now);
+    save_plan_checked(store, repository, plan)
+}
+
+fn ensure_step_structure_mutable(plan: &Plan) -> anyhow::Result<()> {
+    let mutable = matches!(
+        (plan.mode(), plan.status()),
+        (PlanMode::Explicit, Status::Draft) | (PlanMode::Dynamic, Status::Active)
+    );
+    if mutable {
+        Ok(())
+    } else {
+        bail!("plan step structure is frozen")
+    }
+}
+
+fn ensure_plan_active(plan: &Plan) -> anyhow::Result<()> {
+    if plan.status() == &Status::Active {
+        Ok(())
+    } else {
+        bail!("steps can run only while the plan is active")
+    }
+}
+
+fn is_pending(status: &Status) -> bool {
+    matches!(status, Status::Draft | Status::Open)
+}
+
+fn optional_text(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn validate_step_id(value: &str) -> anyhow::Result<()> {
+    let bytes = value.as_bytes();
+    let valid = (1..=64).contains(&bytes.len())
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-');
+    if valid {
+        Ok(())
+    } else {
+        bail!("step ID must contain 1-64 lowercase letters, digits, or internal hyphens")
+    }
+}
+
+fn derive_step_title(description: &str, fallback: &str) -> String {
+    let first_line = description.lines().next().unwrap_or("").trim();
+    let title = if first_line.is_empty() {
+        description.trim()
+    } else {
+        first_line
+    };
+    let capped = title.chars().take(200).collect::<String>();
+    if capped.trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        capped
+    }
+}
+
+fn validate_step_title(value: &str) -> anyhow::Result<String> {
+    let value = value.trim();
+    if !(1..=200).contains(&value.chars().count()) {
+        bail!("step title must contain 1-200 characters");
+    }
+    Ok(value.to_owned())
+}
+
+fn validate_step_description(value: &str) -> anyhow::Result<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        bail!("step description must be non-empty");
+    }
+    if value.len() > 16 * 1024 {
+        bail!("step description must contain at most 16 KiB");
+    }
+    Ok(value.to_owned())
+}
+
+fn save_plan_checked(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    plan: Plan,
+) -> anyhow::Result<Plan> {
+    let revision = plan.meta().revision();
+    Ok(store.save_plan(repository, plan, Some(revision))?)
+}
+
+fn write_step_result(
+    store: &SqliteStore,
+    repository: &RepositoryKey,
+    plan: &Plan,
+    json: bool,
+    action: &str,
+    step_id: &str,
+) -> anyhow::Result<()> {
+    if json {
+        let links = store.links_from(repository, &RecordRef::plan(plan.id()))?;
+        write_stdout(&serde_json::to_string_pretty(&plan_record(
+            plan, None, &links,
+        ))?)
+    } else {
+        write_stdout(&format!("{action} {}  {}\n", plan.id(), step_id))
     }
 }
 
@@ -653,6 +1113,53 @@ mod tests {
         }
     }
 
+    fn step_add_args(plan_id: &str, step_id: &str, description: &str) -> StepAddArgs {
+        StepAddArgs {
+            plan_id: plan_id.to_owned(),
+            step_id: step_id.to_owned(),
+            description: description.to_owned(),
+            title: None,
+        }
+    }
+
+    fn step_edit_args(plan_id: &str, step_id: &str) -> StepEditArgs {
+        StepEditArgs {
+            plan_id: plan_id.to_owned(),
+            step_id: step_id.to_owned(),
+            title: None,
+            description: None,
+            verification: None,
+            clear_verification: false,
+        }
+    }
+
+    fn step_event_args(plan_id: &str, step_id: &str) -> StepEventArgs {
+        StepEventArgs {
+            plan_id: plan_id.to_owned(),
+            step_id: step_id.to_owned(),
+        }
+    }
+
+    fn step_reorder_args(plan_id: &str, step_id: &str, position: usize) -> StepReorderArgs {
+        StepReorderArgs {
+            plan_id: plan_id.to_owned(),
+            step_id: step_id.to_owned(),
+            position,
+        }
+    }
+
+    fn step_complete_args(
+        plan_id: &str,
+        step_id: &str,
+        verification: Option<&str>,
+    ) -> StepCompleteArgs {
+        StepCompleteArgs {
+            plan_id: plan_id.to_owned(),
+            step_id: step_id.to_owned(),
+            verification: verification.map(ToOwned::to_owned),
+        }
+    }
+
     #[test]
     fn default_filter_hides_removed_but_keeps_completed() {
         let open = plan("open", Status::Open);
@@ -809,5 +1316,131 @@ mod tests {
         store.save_plan(&repository, completed, None).unwrap();
 
         assert!(remove_plan(&mut store, &repository, &remove_args("p1", true)).is_err());
+    }
+
+    #[test]
+    fn step_structure_commands_add_reorder_and_remove() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let plan = Plan::new(PlanId::new("p1"), "Plan", "Objective", at(0));
+        store.save_plan(&repository, plan, None).unwrap();
+
+        step_add(&mut store, &repository, step_add_args("p1", "s1", "First")).unwrap();
+        let plan = step_add(&mut store, &repository, step_add_args("p1", "s2", "Second")).unwrap();
+        assert_eq!(
+            plan.steps()
+                .iter()
+                .map(|step| step.id().as_str())
+                .collect::<Vec<_>>(),
+            ["s1", "s2"]
+        );
+
+        let plan = step_reorder(&mut store, &repository, step_reorder_args("p1", "s2", 1)).unwrap();
+        assert_eq!(
+            plan.steps()
+                .iter()
+                .map(|step| step.id().as_str())
+                .collect::<Vec<_>>(),
+            ["s2", "s1"]
+        );
+
+        let plan = step_remove(&mut store, &repository, step_event_args("p1", "s2")).unwrap();
+        assert_eq!(
+            plan.steps()
+                .iter()
+                .map(|step| step.id().as_str())
+                .collect::<Vec<_>>(),
+            ["s1"]
+        );
+    }
+
+    #[test]
+    fn step_execution_commands_require_an_active_plan() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let mut plan = Plan::new(PlanId::new("p1"), "Plan", "Objective", at(0));
+        plan.set_status(Status::Active);
+        plan.set_started_at(Some(at(0)));
+        plan.add_step(PlanStep::new(StepId::new("s1"), "First", "First", at(0)));
+        plan.add_step(PlanStep::new(StepId::new("s2"), "Second", "Second", at(0)));
+        store.save_plan(&repository, plan, None).unwrap();
+
+        let plan = step_start(&mut store, &repository, step_event_args("p1", "s1")).unwrap();
+        assert_eq!(
+            plan.step(&StepId::new("s1")).unwrap().status(),
+            &Status::Active
+        );
+        let plan = step_complete(
+            &mut store,
+            &repository,
+            step_complete_args("p1", "s1", Some("verified")),
+        )
+        .unwrap();
+        assert!(
+            plan.step(&StepId::new("s1"))
+                .unwrap()
+                .status()
+                .is_completed()
+        );
+
+        let plan = step_skip(
+            &mut store,
+            &repository,
+            step_complete_args("p1", "s2", Some("not needed")),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.step(&StepId::new("s2"))
+                .unwrap()
+                .status()
+                .terminal_reason(),
+            Some(TerminalReason::Skipped)
+        );
+    }
+
+    #[test]
+    fn step_structure_is_frozen_outside_mutable_plan_states() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let mut active = Plan::new(PlanId::new("p1"), "Plan", "Objective", at(0));
+        active.set_status(Status::Active);
+        active.set_started_at(Some(at(0)));
+        store.save_plan(&repository, active, None).unwrap();
+        assert!(step_add(&mut store, &repository, step_add_args("p1", "s1", "First")).is_err());
+
+        let draft = Plan::new(PlanId::new("p2"), "Plan", "Objective", at(0));
+        store.save_plan(&repository, draft, None).unwrap();
+        assert!(step_start(&mut store, &repository, step_event_args("p2", "s1")).is_err());
+    }
+
+    #[test]
+    fn step_add_and_edit_accept_explicit_step_fields() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let plan = Plan::new(PlanId::new("p1"), "Plan", "Objective", at(0));
+        store.save_plan(&repository, plan, None).unwrap();
+
+        let mut add = step_add_args("p1", "s1", "Detailed instructions");
+        add.title = Some("Short title".to_owned());
+        let plan = step_add(&mut store, &repository, add).unwrap();
+        let step = plan.step(&StepId::new("s1")).unwrap();
+        assert_eq!(step.title(), "Short title");
+        assert_eq!(step.description(), "Detailed instructions");
+
+        let mut edit = step_edit_args("p1", "s1");
+        edit.title = Some("New title".to_owned());
+        edit.description = Some("New description".to_owned());
+        edit.verification = Some("Evidence".to_owned());
+        let plan = step_edit(&mut store, &repository, edit).unwrap();
+        let step = plan.step(&StepId::new("s1")).unwrap();
+        assert_eq!(step.title(), "New title");
+        assert_eq!(step.description(), "New description");
+        assert_eq!(step.verification(), Some("Evidence"));
+
+        let mut clear = step_edit_args("p1", "s1");
+        clear.clear_verification = true;
+        let plan = step_edit(&mut store, &repository, clear).unwrap();
+        assert_eq!(plan.step(&StepId::new("s1")).unwrap().verification(), None);
+        assert!(step_edit(&mut store, &repository, step_edit_args("p1", "s1")).is_err());
     }
 }
