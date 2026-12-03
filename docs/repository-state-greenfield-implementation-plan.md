@@ -236,13 +236,15 @@ snapshots that have no legacy event.
   `sqlite3_auto_extension` before opening any connection.
 - Add `vector_meta`, `embedding_chunks`, and `vec_chunks`. Create `vec_chunks`
   with the configured dimension when vector configuration is present.
-- Implement an `Embedder` trait with an OpenAI-compatible HTTP provider and a
-  deterministic fake provider for tests.
+- Implement an `Embedder` trait in the SQLite store crate with an
+  OpenAI-compatible HTTP provider and a deterministic fake provider for tests.
 - Send the configured embedding dimension as the provider `dimensions` request
   field and validate the returned vector width against it.
 - Add chunking for todos, context sections, and plans. Split sections longer
   than 4 KiB at paragraph boundaries.
 - Implement `index`, `reindex`, `search`, and `vector status`.
+- Keep chunk generation and repository indexing in `SqliteStore`; the CLI
+  selects repository scope and renders progress.
 - Keep embedding calls outside state write transactions. Recheck the record
   revision before committing an embedding and discard stale results.
 - Return stale chunks with `stale: true` instead of excluding them. A chunk is

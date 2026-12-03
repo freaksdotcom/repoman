@@ -5,8 +5,12 @@
 //! one snapshot and one `changes` row in a single transaction.
 
 pub mod diagnostics;
+pub mod embedder;
 pub mod vector;
 pub mod vector_index;
+
+mod chunking;
+mod index;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -27,6 +31,7 @@ use repository_state_store::{
     ImportChange, ImportSnapshot, ImportSummary, RecordFilter, RecordStore, SearchHit,
 };
 
+pub use embedder::{EmbedError, Embedder, HttpEmbedder};
 pub use vector::{EmbeddingChunkId, StoredEmbeddingChunk};
 pub use vector_index::{RawVectorHit, StoredVectorChunk, VectorMetadata};
 
@@ -46,6 +51,9 @@ pub enum SqliteStoreError {
     /// A stored timestamp is not valid RFC 3339.
     #[error("timestamp: {0}")]
     Time(#[from] chrono::ParseError),
+    /// The embedding provider failed or returned an invalid response.
+    #[error("embedding: {0}")]
+    Embedding(#[from] EmbedError),
     /// A stored value failed domain validation.
     #[error("invalid record: {0}")]
     Invalid(String),
@@ -76,6 +84,7 @@ impl SqliteStoreError {
                 _ => StateErrorCode::StateStoreIo,
             },
             Self::Json(_) | Self::Time(_) | Self::Invalid(_) => StateErrorCode::StateInvalidRecord,
+            Self::Embedding(_) => StateErrorCode::StateEmbeddingUnavailable,
             Self::Io(_) => StateErrorCode::StateStoreIo,
             Self::StaleRevision { .. } => StateErrorCode::StateStaleRevision,
             Self::InvalidTransition { .. } => StateErrorCode::StateInvalidTransition,

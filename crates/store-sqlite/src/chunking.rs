@@ -6,11 +6,12 @@ use repository_state_domain::{
     ContextSection, ContextTopic, LinkDomain, Plan, RecordInfo, RepositoryKey, Revision, Todo,
 };
 use repository_state_store::{RecordFilter, RecordStore};
-use repository_state_store_sqlite::SqliteStore;
+
+use crate::{SqliteStore, SqliteStoreError};
 
 /// One text chunk before embedding.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChunkCandidate {
+pub(crate) struct ChunkCandidate {
     pub domain: LinkDomain,
     pub record_id: String,
     pub section_id: Option<String>,
@@ -21,11 +22,11 @@ pub struct ChunkCandidate {
 }
 
 /// Builds all embedding chunks for one repository.
-pub fn chunks_for_repository(
+pub(crate) fn chunks_for_repository(
     store: &SqliteStore,
     repository: &RepositoryKey,
     chunk_max_bytes: usize,
-) -> anyhow::Result<Vec<ChunkCandidate>> {
+) -> Result<Vec<ChunkCandidate>, SqliteStoreError> {
     let filter = RecordFilter::default();
     let mut chunks = Vec::new();
     for todo in store.todos(repository, &filter)? {

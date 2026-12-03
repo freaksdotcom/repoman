@@ -450,8 +450,9 @@ record-level chunks. `chunk_index` orders split pieces of one section.
 
 ### Embedding provider
 
-- The binary defines an `Embedder` boundary with an OpenAI-compatible HTTP
-  implementation for v1 and a deterministic fake implementation for tests.
+- The SQLite store crate defines an `Embedder` boundary with an
+  OpenAI-compatible HTTP implementation for v1 and a deterministic fake
+  implementation for tests.
 - Global settings come from `$XDG_CONFIG_HOME/repository-state/config.toml` or
   `$HOME/.config/repository-state/config.toml`. `REPOSITORY_STATE_CONFIG`
   overrides the path.
@@ -485,6 +486,9 @@ chunk_max_bytes = 4096
 
 ### Index lifecycle
 
+- `SqliteStore::index_repositories` owns chunk generation, hash reuse, provider
+  batching, and vector replacement. The CLI resolves repository scope and
+  supplies the progress writer.
 - A state mutation never calls the embedding provider.
 - `index` compares current snapshots and derived chunks with
   `embedding_chunks`, then embeds missing or stale chunks.
