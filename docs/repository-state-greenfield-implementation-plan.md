@@ -41,7 +41,7 @@ against a fixture database and the real archive.
 - Every latest snapshot matches the latest legacy event for its record after
   applying the documented mapping.
 - `repository-state validate` passes after import.
-- `repository-state index --all` embeds current imported snapshots and
+- `repository-state --all-repos index` embeds current imported snapshots and
   `repository-state search` returns expected records through sqlite-vec.
 - `bootstrap`, `--all-repos`, history, backup, and restore work against the
   imported database.
@@ -247,6 +247,8 @@ snapshots that have no legacy event.
   than 4 KiB at paragraph boundaries.
 - Implement `index`, `reindex`, `search`, and `vector status`.
 - Add `search --include-text` for callers that need the full matched chunk.
+- Include the repository key in human-readable search results under
+  `--all-repos`.
 - Exclude terminal records from search by default and add `search --terminal`
   for completed, cancelled, and removed records. Add
   `[search].include_terminal` config default and `--noterminal` override.
@@ -298,7 +300,7 @@ snapshots that have no legacy event.
 - Initialize a fresh database.
 - Dry-run the import from the active palace and the archive.
 - Import and validate.
-- Run `repository-state index --all` after validation to build the semantic
+- Run `repository-state --all-repos index` after validation to build the semantic
   index from the imported current snapshots.
 - Verify `repository-state search` returns known todos, context topics, and
   plans before switching agent instructions.
@@ -517,12 +519,13 @@ Legacy import commits snapshots and changes only. After the import and
 `validate` pass, build the semantic index separately:
 
 ```sh
-repository-state index --all --json
+repository-state --all-repos index --json
 repository-state vector status --json
 ```
 
-`index --all` embeds every current todo, context section, and plan chunk. It must
-be idempotent. A failure leaves snapshots intact and reports pending chunks.
+`--all-repos index` embeds every current todo, context section, and plan chunk.
+It must be idempotent. A failure leaves snapshots intact and reports pending
+chunks.
 `search --refresh` can be used later for incremental updates.
 
 ## Test Plan
@@ -550,7 +553,7 @@ be idempotent. A failure leaves snapshots intact and reports pending chunks.
 - Provider failure tests proving indexing and search fail without changing
   state.
 - Post-import indexing tests proving every imported current record is searchable
-  after `index --all`.
+  after `index --all-repos`.
 - Legacy importer fixture tests covering every accepted schema version.
 - A real-archive dry run asserting 710 snapshot rows, 19 plan and 27 context
   record keys, 18 plan and 23 context live records, 5 tombstone-only keys, and
@@ -578,7 +581,7 @@ repository-state import-legacy \
   --json
 
 repository-state validate --json
-repository-state index --all --json
+repository-state --all-repos index --json
 repository-state vector status --json
 repository-state search "repository state" --limit 5 --json
 repository-state bootstrap --owner "$USER@$HOSTNAME" --json

@@ -40,9 +40,9 @@ enum Command {
     /// Return bounded startup state for the selected repository and owner.
     Bootstrap(bootstrap::BootstrapArgs),
     /// Update the semantic vector index incrementally.
-    Index(vector_cli::IndexArgs),
+    Index,
     /// Rebuild the semantic vector index.
-    Reindex(vector_cli::ReindexArgs),
+    Reindex,
     /// Search indexed records by semantic similarity.
     Search(vector_cli::SearchArgs),
     /// Inspect the semantic vector index.
@@ -87,12 +87,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Repository(args) => repository_command::run(cli.db, cli.json, args.command),
         Command::Links(args) => links::run(cli.repo, cli.db, cli.json, cli.all_repos, args.command),
         Command::Bootstrap(args) => bootstrap::run(cli.repo, cli.db, cli.all_repos, args),
-        Command::Index(args) => {
-            vector_cli::run_index(cli.repo, cli.db, cli.all_repos, cli.json, args)
-        }
-        Command::Reindex(args) => {
-            vector_cli::run_reindex(cli.repo, cli.db, cli.all_repos, cli.json, args)
-        }
+        Command::Index => vector_cli::run_index(cli.repo, cli.db, cli.all_repos, cli.json),
+        Command::Reindex => vector_cli::run_reindex(cli.repo, cli.db, cli.all_repos, cli.json),
         Command::Search(args) => {
             vector_cli::run_search(cli.repo, cli.db, cli.all_repos, cli.json, args)
         }

@@ -568,6 +568,7 @@ silently omitted, so an edited record still appears until `index` or
 `search --refresh` runs. `N` is capped at sqlite-vec's 4096 KNN limit.
 Records in terminal states are excluded by default. `--terminal` also
 returns completed, cancelled, and removed records that remain indexed.
+Human-readable results include the repository key when `--all-repos` is used.
 
 Search results are a discovery aid. A caller reads the exact record and revision
 through the normal domain commands before acting on it.
@@ -591,7 +592,7 @@ vector distance.
 - `vector_meta` records `embedding_model`, `vector_dim`, `normalize`,
   `chunk_max_bytes`, and `index_generation`.
 - A model or dimension change requires `reindex`. A dimension change requires
-  `reindex --all` because the `vec0` table shape is global.
+  `reindex --all-repos` because the `vec0` table shape is global.
 - `vector_meta` and `vec_chunks` are global across repositories.
   `embedding_chunks` is partitioned by `repository_id`.
 
@@ -785,8 +786,8 @@ repository-state backup --to PATH
 repository-state restore --from PATH
 repository-state export --format json|markdown --to PATH
 repository-state search QUERY [--domain DOMAIN] [--limit N] [--refresh]
-repository-state index [--all] [--json]
-repository-state reindex [--json]
+repository-state [--all-repos] index [--json]
+repository-state [--all-repos] reindex [--json]
 repository-state vector status [--json]
 
 repository-state todo [list|read|show] [TASK_ID] [--status STATUS]...
@@ -896,7 +897,7 @@ fails with `state-store-uninitialized` when the database is absent.
   local database must be deleted and recreated.
 - The first `index` or `reindex` ensures `vec_chunks` exists with the configured
   dimension. A dimension or model change requires `reindex`; a dimension change
-  requires `reindex --all`.
+  requires `reindex --all-repos`.
 
 ## Validation and Failure Behavior
 

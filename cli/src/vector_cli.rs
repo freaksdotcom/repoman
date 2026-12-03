@@ -16,22 +16,6 @@ use crate::config;
 use crate::output::write_stdout;
 use crate::store::{open_existing, resolve_repository_key};
 
-/// Arguments for `index`.
-#[derive(Debug, Args, Default)]
-pub struct IndexArgs {
-    /// Index every known repository.
-    #[arg(long)]
-    pub all: bool,
-}
-
-/// Arguments for `reindex`.
-#[derive(Debug, Args, Default)]
-pub struct ReindexArgs {
-    /// Reindex every known repository.
-    #[arg(long)]
-    pub all: bool,
-}
-
 /// Arguments for `search`.
 #[derive(Debug, Args)]
 pub struct SearchArgs {
@@ -80,9 +64,8 @@ pub fn run_index(
     db: Option<PathBuf>,
     all_repos: bool,
     json: bool,
-    args: IndexArgs,
 ) -> anyhow::Result<()> {
-    run_index_mode(repo, db, all_repos || args.all, json, false)
+    run_index_mode(repo, db, all_repos, json, false)
 }
 
 /// Runs `reindex`.
@@ -91,9 +74,8 @@ pub fn run_reindex(
     db: Option<PathBuf>,
     all_repos: bool,
     json: bool,
-    args: ReindexArgs,
 ) -> anyhow::Result<()> {
-    run_index_mode(repo, db, all_repos || args.all, json, true)
+    run_index_mode(repo, db, all_repos, json, true)
 }
 
 /// Runs `vector status`.
@@ -230,7 +212,7 @@ pub fn run_search(
     if json {
         write_stdout(&serde_json::to_string_pretty(&hits)?)
     } else {
-        write_stdout(&human_hits(&hits))
+        write_stdout(&human_hits(&hits, all_repos))
     }
 }
 
@@ -357,12 +339,15 @@ fn human_status(status: &repository_state_store::VectorStatus) -> String {
     output
 }
 
-fn human_hits(hits: &[SemanticSearchHit]) -> String {
+fn human_hits(hits: &[SemanticSearchHit], show_repository: bool) -> String {
     if hits.is_empty() {
         return "No matches.\n".to_owned();
     }
     let mut output = String::new();
-    for hit in hits {
+    for (index, hit) in hits.iter().enumerate() {
+        if index > 0 {
+            output.push('\n');
+        }
         let stale = if hit.stale { " stale" } else { "" };
         let score = hit.rerank_score.map_or_else(
             || format!("{:.4}", hit.distance),
@@ -373,8 +358,13 @@ fn human_hits(hits: &[SemanticSearchHit]) -> String {
             .as_ref()
             .map(|section| format!("/{}", section.as_str()))
             .unwrap_or_default();
+        let repository = if show_repository {
+            format!("{}  ", hit.repository.as_str())
+        } else {
+            String::new()
+        };
         output.push_str(&format!(
-            "{score}  {}:{}{}  {}{}\n",
+            "{repository}{score}  {}:{}{}  {}{}\n",
             hit.domain.as_str(),
             hit.record_id,
             section,
@@ -478,7 +468,25 @@ mod tests {
     fn human_output_includes_full_text_when_present() {
         let (mut hit, _) = candidate("match", 0.2, None);
         hit.text = Some("first line\nsecond line".to_owned());
-        let output = human_hits(&[hit]);
+        let output = human_hits(&[hit], false);
         assert!(output.contains("    first line\n    second line\n"));
+    }
+
+    #[test]
+    fn human_output_separates_results_with_a_blank_line() {
+        let output = human_hits(
+            &[
+                candidate("first", 0.2, None).0,
+                candidate("second", 0.3, None).0,
+            ],
+            false,
+        );
+        assert!(output.contains("\n\n"));
+    }
+
+    #[test]
+    fn all_repos_output_includes_the_repository() {
+        let output = human_hits(&[candidate("match", 0.2, None).0], true);
+        assert!(output.starts_with("repo  "));
     }
 }
