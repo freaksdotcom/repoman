@@ -2,9 +2,9 @@
 
 Last updated: 2026-12-02
 Reviewed target: `main` at `160d8d3`
-Status: R1 through R7 are implemented. R8 remains pending. Commits are `a03de59`
-for R1, `347f42e` for R2, `e8d9c24` for R3, `e2955e0` for R4, and `8ead680` for
-the configurable embedding worker pool.
+Status: R1 through R8 are implemented. Commits are `a03de59` for R1, `347f42e`
+for R2, `e8d9c24` for R3, `e2955e0` for R4, and `8ead680` for the configurable
+embedding worker pool.
 
 ## Purpose
 
@@ -13,7 +13,7 @@ and search paths into an implementation batch. The work is limited to the
 confirmed findings below. Do not fold in unrelated cleanup.
 
 Review evidence: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-and `cargo test --workspace` pass with 221 tests. The passing suite does not
+and `cargo test --workspace` pass with 222 tests. The passing suite does not
 cover the failure modes listed here.
 
 ## Decisions
@@ -216,8 +216,10 @@ Acceptance: `rg` finds no user-facing `reindex --all` or `--all cannot` text.
 Priority: medium. Files: `crates/store-sqlite/src/vector_index.rs`,
 `cli/src/vector_cli.rs`.
 
-Current behavior: hits deduplicate by `(domain, record_id, section_id)`, so a
-record and its matching subsections can appear as separate results.
+Status: implemented. Hits deduplicate by record and expose no section anchor.
+
+Original behavior: hits deduplicated by `(domain, record_id, section_id)`, so a
+record and its matching subsections could appear as separate results.
 
 Required behavior:
 
@@ -228,9 +230,9 @@ Required behavior:
 - Keep the top-level record title and use the best matching chunk for distance
   and snippet. `--include-text` returns the matching subsection text.
 
-Acceptance: a query matching two sections of one context topic returns one hit
-with the topic title and the lowest matching distance. A query matching only a
-subsection returns the topic, not the section.
+Acceptance: a query matching two subsection chunks of one record returns one hit
+with the record title and the lowest matching distance. A query matching only a
+subsection returns the record, not the section.
 
 ## Validation
 
@@ -294,7 +296,8 @@ tests that only assert a success path already covered by the suite.
 4. Done: R4 uses the in-memory build and single-transaction replacement, with
    failure and rollback tests.
 5. Done: R5 through R7 harden the provider boundaries and CLI wording.
-6. Land R8 with the best matching chunk supplying `--include-text`.
+6. Done: R8 deduplicates by record, with the best matching chunk supplying
+   `--include-text`.
 7. Run the full validation block and reread the complete diff for unrelated
    edits.
 

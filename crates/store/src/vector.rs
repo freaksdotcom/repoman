@@ -242,6 +242,9 @@ pub struct SemanticSearchHit {
     pub repository: RepositoryKey,
     pub domain: LinkDomain,
     pub record_id: String,
+    /// Section anchor for chunk-level results. Record-deduplicated search
+    /// results omit it.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub section_id: Option<ChunkAnchorId>,
     pub revision: Revision,
     /// L2 distance. Lower is closer.

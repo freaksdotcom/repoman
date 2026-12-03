@@ -481,8 +481,8 @@ WHERE
                 .query_map(params![query_json, k as i64, repository_id], map_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let mut best: HashMap<(String, String, String), RawVectorHit> = HashMap::new();
-        for (domain, record_id, section_id, revision, text, distance, status, current_revision) in
+        let mut best: HashMap<(String, String), RawVectorHit> = HashMap::new();
+        for (domain, record_id, _section_id, revision, text, distance, status, current_revision) in
             rows
         {
             if !include_terminal && (status.is_none() || status.as_deref() == Some("terminal")) {
@@ -497,15 +497,11 @@ WHERE
                 })?)
                 .ok_or_else(|| SqliteStoreError::Invalid("invalid vector revision".to_owned()))?;
             let distance = distance as f32;
-            let key = (
-                domain.as_str().to_owned(),
-                record_id.clone(),
-                section_id.clone(),
-            );
+            let key = (domain.as_str().to_owned(), record_id.clone());
             let hit = RawVectorHit {
                 domain,
                 record_id,
-                section_id: (!section_id.is_empty()).then_some(section_id),
+                section_id: None,
                 record_revision,
                 distance,
                 text,
@@ -1075,6 +1071,41 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert!(hits[0].stale);
+        assert!(hits[0].distance < 1e-6);
+    }
+
+    #[test]
+    fn subsection_matches_return_one_record() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .save_todo(
+                &repository,
+                Todo::new(TodoId::new("t1"), "Title", Utc::now()),
+                None,
+            )
+            .unwrap();
+
+        let mut section_one = stored_chunk("t1");
+        section_one.section_id = "s1".to_owned();
+        section_one.text = "Title\nSection One\nbody one".to_owned();
+        section_one.content_sha256 = "s1".to_owned();
+        section_one.vector = vec![1.0, 0.0];
+        let mut section_two = stored_chunk("t1");
+        section_two.section_id = "s2".to_owned();
+        section_two.text = "Title\nSection Two\nbody two".to_owned();
+        section_two.content_sha256 = "s2".to_owned();
+        section_two.vector = vec![0.0, 1.0];
+        store
+            .replace_vectors(&repository, &vector_metadata(), &[section_one, section_two])
+            .unwrap();
+
+        let hits = store
+            .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].section_id.is_none());
+        assert!(hits[0].text.contains("Section One"));
         assert!(hits[0].distance < 1e-6);
     }
 

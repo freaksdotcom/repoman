@@ -588,11 +588,13 @@ terminal results are included. It deduplicates by record keeping the best
 distance, and truncates to `N`. A scan that returns fewer than `N` unique record
 anchors returns fewer than `N` results.
 
-Results return the domain, record ID, section ID, revision, distance, title,
-a text snippet, a `stale` flag, and the full matched chunk text when
-`--include-text` is passed. Stale chunks are returned flagged rather than
-silently omitted, so an edited record still appears until `index` or
-`search --refresh` runs. `N` is capped at sqlite-vec's 4096 KNN limit.
+Results return the domain, record ID, revision, distance, title, a text
+snippet, a `stale` flag, and the full matched chunk text when `--include-text`
+is passed. The best matching subsection supplies the snippet and full text, but
+the result identity is the record and no section anchor is exposed. Stale chunks
+are returned flagged rather than silently omitted, so an edited record still
+appears until `index` or `search --refresh` runs. `N` is capped at sqlite-vec's
+4096 KNN limit.
 Records in terminal states are excluded by default. `--terminal` also
 returns completed, cancelled, and removed records that remain indexed.
 Human-readable results include the repository key when `--all-repos` is used.
@@ -601,11 +603,11 @@ Search results are a discovery aid. A caller reads the exact record and revision
 through the normal domain commands before acting on it.
 
 When `--rerank` is passed, `[reranker]` must be configured. The vector scan
-retrieves up to `candidates` results, the reranker scores the full chunk text
-against the query, and results are ordered by `relevance_score` descending
-before the `--limit` truncation. Without `--rerank`, results remain ordered by
-vector distance. The reranker must return exactly one score per submitted
-document; partial score sets are rejected.
+retrieves up to `candidates` records, each represented by its best vector
+chunk. The reranker scores that chunk text against the query, and results are
+ordered by `relevance_score` descending before the `--limit` truncation. Without
+`--rerank`, results remain ordered by vector distance. The reranker must return
+exactly one score per submitted document; partial score sets are rejected.
 
 ### sqlite-vec integration
 
