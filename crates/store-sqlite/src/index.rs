@@ -8,7 +8,9 @@ use repository_state_domain::RepositoryKey;
 use repository_state_store::{EmbeddingConfig, IndexSummary};
 
 use crate::chunking::{ChunkCandidate, chunks_for_repository};
-use crate::vector_index::{StoredVectorChunk, VectorChunkKey, VectorMetadata, vector_chunk_key};
+use crate::vector_index::{
+    PreparedRepositoryVectors, StoredVectorChunk, VectorChunkKey, VectorMetadata, vector_chunk_key,
+};
 use crate::{Embedder, SqliteStore, SqliteStoreError};
 
 const EMBED_BATCH_SIZE: usize = 32;
@@ -50,9 +52,7 @@ impl SqliteStore {
                         .to_owned(),
                 ));
             }
-            if all_scope {
-                self.recreate_vector_table(config.dimension.get())?;
-            } else {
+            if !all_scope {
                 self.ensure_vector_table(config.dimension.get())?;
             }
         } else {
@@ -82,6 +82,19 @@ impl SqliteStore {
             chunk_max_bytes: config.chunk_max_bytes,
             index_generation: generation,
         };
+        // An all-repository rebuild finishes every provider call before the
+        // live index changes. Other modes commit each repository as it goes.
+        let atomic = rebuild && all_scope;
+        // A configuration change cannot preserve old rows because they belong
+        // to another vector space. A dimension change also rebuilds the vec0
+        // table inside the final transaction.
+        let clear_all = existing_metadata
+            .as_ref()
+            .is_none_or(|metadata| !metadata.matches_index_config(config));
+        let recreate_table = existing_metadata
+            .as_ref()
+            .is_none_or(|metadata| metadata.vector_dim != config.dimension);
+        let mut prepared_repositories = Vec::new();
         let mut summary = IndexSummary::default();
         for repository in repositories {
             writeln!(
@@ -172,8 +185,27 @@ impl SqliteStore {
                 repository.as_str(),
                 stored.len()
             )?;
-            let write =
-                self.replace_vectors_with_reuse(repository, &metadata, &stored, &reused_keys)?;
+            if atomic {
+                prepared_repositories.push(PreparedRepositoryVectors {
+                    repository: repository.clone(),
+                    chunks: stored,
+                    reused_keys,
+                });
+            } else {
+                let write =
+                    self.replace_vectors_with_reuse(repository, &metadata, &stored, &reused_keys)?;
+                summary.embedded += write.embedded;
+                summary.reused += write.reused;
+                summary.stale += write.stale;
+            }
+        }
+        if atomic {
+            let write = self.replace_vectors_atomic(
+                &metadata,
+                &prepared_repositories,
+                clear_all,
+                recreate_table,
+            )?;
             summary.embedded += write.embedded;
             summary.reused += write.reused;
             summary.stale += write.stale;
@@ -213,6 +245,25 @@ mod tests {
     impl Embedder for FakeEmbedder {
         fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, crate::EmbedError> {
             Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect())
+        }
+    }
+
+    struct FailingOnTextEmbedder;
+
+    impl Embedder for FailingOnTextEmbedder {
+        fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, crate::EmbedError> {
+            if texts.iter().any(|text| text.contains("Beta")) {
+                return Err(crate::EmbedError::Request("provider failed".to_owned()));
+            }
+            Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect())
+        }
+    }
+
+    struct ThreeDimensionEmbedder;
+
+    impl Embedder for ThreeDimensionEmbedder {
+        fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, crate::EmbedError> {
+            Ok(texts.iter().map(|_| vec![1.0, 0.0, 0.0]).collect())
         }
     }
 
@@ -490,5 +541,163 @@ mod tests {
             assert!(hits[0].stale);
         }
         cleanup();
+    }
+
+    #[test]
+    fn failed_all_repo_reindex_preserves_previous_index() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repo1 = RepositoryKey::new("repo1");
+        let repo2 = RepositoryKey::new("repo2");
+        for (repository, title) in [(&repo1, "Alpha"), (&repo2, "Beta")] {
+            store
+                .save_todo(
+                    repository,
+                    Todo::new(TodoId::new("t1"), title, Utc::now()),
+                    None,
+                )
+                .unwrap();
+        }
+
+        let config = embedding_config();
+        let mut progress = Vec::new();
+        store
+            .index_repositories(
+                &[repo1.clone(), repo2.clone()],
+                &config,
+                &FakeEmbedder,
+                false,
+                false,
+                &mut progress,
+            )
+            .unwrap();
+        let metadata_before = store.vector_metadata().unwrap().unwrap();
+
+        let error = store
+            .index_repositories(
+                &[repo1.clone(), repo2.clone()],
+                &config,
+                &FailingOnTextEmbedder,
+                true,
+                true,
+                &mut progress,
+            )
+            .unwrap_err();
+        assert!(matches!(error, SqliteStoreError::Embedding(_)));
+        assert_eq!(
+            store.vector_metadata().unwrap().unwrap(),
+            metadata_before,
+            "failed reindex changed vector metadata"
+        );
+
+        for repository in [&repo1, &repo2] {
+            let hits = store
+                .search_vectors(repository, &[1.0, 0.0], 5, None, false)
+                .unwrap();
+            assert_eq!(hits.len(), 1);
+            assert!(!hits[0].stale);
+        }
+    }
+
+    #[test]
+    fn all_repo_reindex_clears_config_changed_vectors() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repo1 = RepositoryKey::new("repo1");
+        let repo2 = RepositoryKey::new("repo2");
+        for (repository, title) in [(&repo1, "Alpha"), (&repo2, "Beta")] {
+            store
+                .save_todo(
+                    repository,
+                    Todo::new(TodoId::new("t1"), title, Utc::now()),
+                    None,
+                )
+                .unwrap();
+        }
+
+        let config = embedding_config();
+        let mut progress = Vec::new();
+        store
+            .index_repositories(
+                &[repo1.clone(), repo2.clone()],
+                &config,
+                &FakeEmbedder,
+                false,
+                false,
+                &mut progress,
+            )
+            .unwrap();
+
+        let mut changed = config;
+        changed.model = EmbeddingModel::new("model-b");
+        let summary = store
+            .index_repositories(
+                &[repo1.clone(), repo2.clone()],
+                &changed,
+                &FakeEmbedder,
+                true,
+                true,
+                &mut progress,
+            )
+            .unwrap();
+        assert_eq!(summary.embedded, 2);
+        assert_eq!(summary.reused, 0);
+        assert_eq!(summary.stale, 0);
+        assert_eq!(
+            store.vector_metadata().unwrap().unwrap().embedding_model,
+            EmbeddingModel::new("model-b")
+        );
+        for repository in [&repo1, &repo2] {
+            let chunks = store.vector_chunks(repository).unwrap();
+            assert_eq!(chunks.len(), 1);
+            assert_eq!(chunks[0].embedding_model, EmbeddingModel::new("model-b"));
+        }
+    }
+
+    #[test]
+    fn all_repo_reindex_recreates_table_for_dimension_change() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .save_todo(
+                &repository,
+                Todo::new(TodoId::new("t1"), "Alpha", Utc::now()),
+                None,
+            )
+            .unwrap();
+
+        let config = embedding_config();
+        let mut progress = Vec::new();
+        store
+            .index_repositories(
+                std::slice::from_ref(&repository),
+                &config,
+                &FakeEmbedder,
+                false,
+                false,
+                &mut progress,
+            )
+            .unwrap();
+
+        let mut changed = config;
+        changed.dimension = VectorDimension::new(3).unwrap();
+        let summary = store
+            .index_repositories(
+                std::slice::from_ref(&repository),
+                &changed,
+                &ThreeDimensionEmbedder,
+                true,
+                true,
+                &mut progress,
+            )
+            .unwrap();
+        assert_eq!(summary.embedded, 1);
+        assert_eq!(
+            store.vector_metadata().unwrap().unwrap().vector_dim,
+            VectorDimension::new(3).unwrap()
+        );
+        let hits = store
+            .search_vectors(&repository, &[1.0, 0.0, 0.0], 5, None, false)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(!hits[0].stale);
     }
 }

@@ -531,12 +531,18 @@ max_document_bytes = 2048
   next run. An existing vector for that chunk is retained when it uses the same
   model, dimension, and normalization, so search reports it as stale until the
   next index run.
-- Transient provider failures retry with bounded backoff. Permanent failures
-  leave the prior embedding in place and report the failed chunks.
-- `reindex` drops `vec_chunks` and `embedding_chunks`, recreates the vector table
-  with the configured dimension, and embeds every current chunk.
-- `reindex` is a maintenance operation. Search may be unavailable while the
-  vector tables are rebuilt.
+- Transient provider failures retry with bounded backoff. A permanent failure
+  aborts before the affected repository write. An all-repository reindex aborts
+  before any live change.
+- `reindex` embeds every current chunk. A repository-scoped reindex replaces
+  that repository after its provider work succeeds.
+- `reindex --all-repos` builds every selected repository's chunks and vectors in
+  memory, then replaces the live vector state in one transaction. A
+  configuration-changing reindex clears every existing vector row, and a
+  dimension change recreates the `vec0` table inside the same transaction.
+  Provider or transaction failure leaves the previous index intact.
+- The final swap holds the write lock. SQLite readers continue on the previous
+  snapshot until the transaction commits.
 - `search --refresh` runs an incremental `index` before querying. Plain `search`
   uses the existing index and marks stale hits in its results. `vector status`
   reports the number of stale chunks.

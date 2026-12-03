@@ -79,6 +79,13 @@ struct ExistingVectorChunk {
     normalize: bool,
 }
 
+/// Chunks prepared for one repository in an atomic all-repository write.
+pub(crate) struct PreparedRepositoryVectors {
+    pub repository: RepositoryKey,
+    pub chunks: Vec<StoredVectorChunk>,
+    pub reused_keys: HashSet<VectorChunkKey>,
+}
+
 /// One stored vector chunk.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredVectorChunk {
@@ -230,44 +237,16 @@ WHERE
 
     /// Creates the `vec0` table when it does not exist.
     pub fn ensure_vector_table(&self, dimension: usize) -> Result<(), SqliteStoreError> {
-        if !self.vec_table_exists()? {
-            self.create_vector_table(dimension)?;
-        }
-        Ok(())
+        ensure_vector_table_on(&self.connection, dimension)
     }
 
     /// Drops and recreates the `vec0` table with a new dimension.
     pub fn recreate_vector_table(&self, dimension: usize) -> Result<(), SqliteStoreError> {
-        self.connection
-            .execute("DROP TABLE IF EXISTS vec_chunks", [])?;
-        self.create_vector_table(dimension)
-    }
-
-    fn create_vector_table(&self, dimension: usize) -> Result<(), SqliteStoreError> {
-        if dimension == 0 {
-            return Err(SqliteStoreError::Invalid(
-                "vector dimension must be greater than zero".to_owned(),
-            ));
-        }
-        let sql = format!(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
-                embedding float[{dimension}],
-                repository_id INTEGER partition key,
-                domain TEXT,
-                record_id TEXT
-             )"
-        );
-        self.connection.execute_batch(&sql)?;
-        Ok(())
+        recreate_vector_table_on(&self.connection, dimension)
     }
 
     fn vec_table_exists(&self) -> Result<bool, SqliteStoreError> {
-        let count: i64 = self.connection.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'vec_chunks'",
-            [],
-            |row| row.get(0),
-        )?;
-        Ok(count > 0)
+        vec_table_exists_on(&self.connection)
     }
 
     /// Returns all vector chunks for one repository.
@@ -371,95 +350,53 @@ WHERE
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let repository_id = Self::ensure_repository(&transaction, repository)?;
-        let current_revisions = current_revisions(&transaction, repository_id)?;
-        let existing = existing_chunk_rows(&transaction, repository_id)?;
+        let summary =
+            write_repository_vectors(&transaction, repository_id, metadata, chunks, reused_keys)?;
+        write_vector_metadata(&transaction, metadata)?;
+        transaction.commit()?;
+        Ok(summary)
+    }
 
-        let mut desired_keys = HashSet::with_capacity(chunks.len());
-        let mut valid = Vec::with_capacity(chunks.len());
-        let mut skipped_keys = HashSet::new();
-        for chunk in chunks {
-            let key = vector_chunk_key(
-                chunk.domain,
-                &chunk.record_id,
-                &chunk.section_id,
-                chunk.chunk_index,
-            );
-            if !desired_keys.insert(key.clone()) {
-                return Err(SqliteStoreError::Invalid(format!(
-                    "duplicate vector chunk key: {key:?}"
-                )));
-            }
-            let current = current_revisions
-                .get(&(chunk.domain.as_str().to_owned(), chunk.record_id.clone()))
-                .copied();
-            if current == Some(chunk.record_revision.get() as i64) {
-                valid.push((chunk, key));
-            } else {
-                skipped_keys.insert(key);
-            }
+    /// Replaces every selected repository's vectors in one transaction.
+    ///
+    /// `clear_all` removes every existing vector row before inserting the new
+    /// set. Use it when the vector space changed and old rows cannot be
+    /// preserved. `recreate_table` rebuilds the `vec0` table when its dimension
+    /// changed. Both operations run in the same transaction as the inserts.
+    pub(crate) fn replace_vectors_atomic(
+        &mut self,
+        metadata: &VectorMetadata,
+        repositories: &[PreparedRepositoryVectors],
+        clear_all: bool,
+        recreate_table: bool,
+    ) -> Result<VectorWriteSummary, SqliteStoreError> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if recreate_table {
+            recreate_vector_table_on(&transaction, metadata.vector_dim.get())?;
+        } else {
+            ensure_vector_table_on(&transaction, metadata.vector_dim.get())?;
         }
-
-        {
-            let mut delete_embedding =
-                transaction.prepare("DELETE FROM embedding_chunks WHERE rowid = ?1")?;
-            let mut delete_vector =
-                transaction.prepare("DELETE FROM vec_chunks WHERE rowid = ?1")?;
-            for row in &existing {
-                let preserve = skipped_keys.contains(&row.key)
-                    && row.embedding_model == metadata.embedding_model
-                    && row.vector_dim == metadata.vector_dim.get() as i64
-                    && row.normalize == metadata.normalize;
-                if !preserve {
-                    delete_embedding.execute([row.rowid])?;
-                    delete_vector.execute([row.rowid])?;
-                }
-            }
+        if clear_all {
+            transaction.execute("DELETE FROM vec_chunks", [])?;
+            transaction.execute("DELETE FROM embedding_chunks", [])?;
         }
 
         let mut summary = VectorWriteSummary::default();
-        {
-            let mut embedding_statement = transaction.prepare(
-                "INSERT INTO embedding_chunks (
-                    repository_id, domain, record_id, section_id, chunk_index,
-                    record_revision, content_sha256, embedding_model, vector_dim,
-                    normalize, text, vector_blob, embedded_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        for prepared in repositories {
+            let repository_id = Self::ensure_repository(&transaction, &prepared.repository)?;
+            let write = write_repository_vectors(
+                &transaction,
+                repository_id,
+                metadata,
+                &prepared.chunks,
+                &prepared.reused_keys,
             )?;
-            let mut vector_statement = transaction.prepare(
-                "INSERT INTO vec_chunks (rowid, embedding, repository_id, domain, record_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?;
-            for (chunk, key) in valid {
-                embedding_statement.execute(params![
-                    repository_id,
-                    chunk.domain.as_str(),
-                    chunk.record_id,
-                    chunk.section_id,
-                    chunk.chunk_index as i64,
-                    chunk.record_revision.get() as i64,
-                    chunk.content_sha256,
-                    chunk.embedding_model.as_str(),
-                    metadata.vector_dim.get() as i64,
-                    metadata.normalize,
-                    chunk.text,
-                    encode_vector(&chunk.vector),
-                    format_time(chunk.embedded_at),
-                ])?;
-                vector_statement.execute(params![
-                    transaction.last_insert_rowid(),
-                    serde_json::to_string(&chunk.vector)?,
-                    repository_id,
-                    chunk.domain.as_str(),
-                    chunk.record_id,
-                ])?;
-                if reused_keys.contains(&key) {
-                    summary.reused += 1;
-                } else {
-                    summary.embedded += 1;
-                }
-            }
+            summary.embedded += write.embedded;
+            summary.reused += write.reused;
+            summary.stale += write.stale;
         }
-        summary.stale = skipped_keys.len();
         write_vector_metadata(&transaction, metadata)?;
         transaction.commit()?;
         Ok(summary)
@@ -586,6 +523,152 @@ WHERE
         hits.truncate(limit);
         Ok(hits)
     }
+}
+
+fn vec_table_exists_on(connection: &rusqlite::Connection) -> Result<bool, SqliteStoreError> {
+    let count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'vec_chunks'",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn create_vector_table_on(
+    connection: &rusqlite::Connection,
+    dimension: usize,
+) -> Result<(), SqliteStoreError> {
+    if dimension == 0 {
+        return Err(SqliteStoreError::Invalid(
+            "vector dimension must be greater than zero".to_owned(),
+        ));
+    }
+    let sql = format!(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
+            embedding float[{dimension}],
+            repository_id INTEGER partition key,
+            domain TEXT,
+            record_id TEXT
+         )"
+    );
+    connection.execute_batch(&sql)?;
+    Ok(())
+}
+
+fn ensure_vector_table_on(
+    connection: &rusqlite::Connection,
+    dimension: usize,
+) -> Result<(), SqliteStoreError> {
+    if !vec_table_exists_on(connection)? {
+        create_vector_table_on(connection, dimension)?;
+    }
+    Ok(())
+}
+
+fn recreate_vector_table_on(
+    connection: &rusqlite::Connection,
+    dimension: usize,
+) -> Result<(), SqliteStoreError> {
+    connection.execute("DROP TABLE IF EXISTS vec_chunks", [])?;
+    create_vector_table_on(connection, dimension)
+}
+
+fn write_repository_vectors(
+    transaction: &rusqlite::Transaction<'_>,
+    repository_id: i64,
+    metadata: &VectorMetadata,
+    chunks: &[StoredVectorChunk],
+    reused_keys: &HashSet<VectorChunkKey>,
+) -> Result<VectorWriteSummary, SqliteStoreError> {
+    let current_revisions = current_revisions(transaction, repository_id)?;
+    let existing = existing_chunk_rows(transaction, repository_id)?;
+
+    let mut desired_keys = HashSet::with_capacity(chunks.len());
+    let mut valid = Vec::with_capacity(chunks.len());
+    let mut skipped_keys = HashSet::new();
+    for chunk in chunks {
+        let key = vector_chunk_key(
+            chunk.domain,
+            &chunk.record_id,
+            &chunk.section_id,
+            chunk.chunk_index,
+        );
+        if !desired_keys.insert(key.clone()) {
+            return Err(SqliteStoreError::Invalid(format!(
+                "duplicate vector chunk key: {key:?}"
+            )));
+        }
+        let current = current_revisions
+            .get(&(chunk.domain.as_str().to_owned(), chunk.record_id.clone()))
+            .copied();
+        if current == Some(chunk.record_revision.get() as i64) {
+            valid.push((chunk, key));
+        } else {
+            skipped_keys.insert(key);
+        }
+    }
+
+    {
+        let mut delete_embedding =
+            transaction.prepare("DELETE FROM embedding_chunks WHERE rowid = ?1")?;
+        let mut delete_vector = transaction.prepare("DELETE FROM vec_chunks WHERE rowid = ?1")?;
+        for row in &existing {
+            let preserve = skipped_keys.contains(&row.key)
+                && row.embedding_model == metadata.embedding_model
+                && row.vector_dim == metadata.vector_dim.get() as i64
+                && row.normalize == metadata.normalize;
+            if !preserve {
+                delete_embedding.execute([row.rowid])?;
+                delete_vector.execute([row.rowid])?;
+            }
+        }
+    }
+
+    let mut summary = VectorWriteSummary::default();
+    {
+        let mut embedding_statement = transaction.prepare(
+            "INSERT INTO embedding_chunks (
+                repository_id, domain, record_id, section_id, chunk_index,
+                record_revision, content_sha256, embedding_model, vector_dim,
+                normalize, text, vector_blob, embedded_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        )?;
+        let mut vector_statement = transaction.prepare(
+            "INSERT INTO vec_chunks (rowid, embedding, repository_id, domain, record_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for (chunk, key) in valid {
+            embedding_statement.execute(params![
+                repository_id,
+                chunk.domain.as_str(),
+                chunk.record_id,
+                chunk.section_id,
+                chunk.chunk_index as i64,
+                chunk.record_revision.get() as i64,
+                chunk.content_sha256,
+                chunk.embedding_model.as_str(),
+                metadata.vector_dim.get() as i64,
+                metadata.normalize,
+                chunk.text,
+                encode_vector(&chunk.vector),
+                format_time(chunk.embedded_at),
+            ])?;
+            vector_statement.execute(params![
+                transaction.last_insert_rowid(),
+                serde_json::to_string(&chunk.vector)?,
+                repository_id,
+                chunk.domain.as_str(),
+                chunk.record_id,
+            ])?;
+            if reused_keys.contains(&key) {
+                summary.reused += 1;
+            } else {
+                summary.embedded += 1;
+            }
+        }
+    }
+    summary.stale = skipped_keys.len();
+    Ok(summary)
 }
 
 fn current_revisions(
@@ -991,6 +1074,36 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert!(hits[0].stale);
         assert!(hits[0].distance < 1e-6);
+    }
+
+    #[test]
+    fn failed_atomic_write_rolls_back_table_recreation() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        save_indexed_todo(&mut store, &repository, "t1");
+
+        let mut metadata = vector_metadata();
+        metadata.vector_dim = VectorDimension::new(3).unwrap();
+        metadata.index_generation = 2;
+        let prepared = PreparedRepositoryVectors {
+            repository: repository.clone(),
+            chunks: vec![stored_chunk("t1"), stored_chunk("t1")],
+            reused_keys: std::collections::HashSet::new(),
+        };
+
+        let error = store
+            .replace_vectors_atomic(&metadata, &[prepared], false, true)
+            .unwrap_err();
+        assert!(matches!(error, SqliteStoreError::Invalid(_)));
+        assert_eq!(
+            store.vector_metadata().unwrap().unwrap().vector_dim,
+            VectorDimension::new(2).unwrap()
+        );
+        let hits = store
+            .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(!hits[0].stale);
     }
 
     #[test]

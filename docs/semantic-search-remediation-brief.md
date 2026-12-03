@@ -2,9 +2,9 @@
 
 Last updated: 2026-12-02
 Reviewed target: `main` at `160d8d3`
-Status: R1 is committed as `a03de59`, R2 as `347f42e`, and R3 is implemented on
-2026-12-02. R4 through R6 and R8 remain pending. R7 is partially fixed because
-R1 replaced the index remediation messages.
+Status: R1 is committed as `a03de59`, R2 as `347f42e`, R3 as `e8d9c24`, and R4
+is implemented on 2026-12-02. R5, R6, and R8 remain pending. R7 is partially
+fixed because R1 replaced the index remediation messages.
 
 ## Purpose
 
@@ -13,7 +13,7 @@ and search paths into an implementation batch. The work is limited to the
 confirmed findings below. Do not fold in unrelated cleanup.
 
 Review evidence: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-and `cargo test --workspace` pass with 207 tests. The passing suite does not
+and `cargo test --workspace` pass with 211 tests. The passing suite does not
 cover the failure modes listed here.
 
 ## Decisions
@@ -140,19 +140,25 @@ new chunk for the removed revision.
 Priority: medium. Files: `crates/store-sqlite/src/index.rs`,
 `crates/store-sqlite/src/vector_index.rs`.
 
-Current behavior: `recreate_vector_table` drops the global table before provider
+Status: implemented. An all-repository rebuild embeds every selected repository
+before one transactional replacement.
+
+Original behavior: `recreate_vector_table` dropped the global table before provider
 work starts. If embedding fails on a later repository, earlier repositories may
 be rebuilt, later repositories have no vectors, and the previous index is gone.
 
 Required behavior: no destructive change to the live vector table or metadata
 until every provider call succeeds. Collect all selected repositories' chunks
-and vectors in memory first. Then, in one transaction, recreate `vec_chunks`,
-replace every `embedding_chunks` row, and update `vector_meta`. Commit only
-after every insert succeeds. A provider failure leaves the previous index
-unchanged, and a transaction failure rolls back to it.
+and vectors in memory first. Then, in one transaction, replace the live rows and
+update `vector_meta`. Preserve same-space stale vectors for skipped chunks when
+the configuration is unchanged. On a configuration change, clear every existing
+vector row, and recreate `vec_chunks` inside the transaction when the dimension
+changes. A provider failure leaves the previous index unchanged, and a
+transaction failure rolls back to it.
 
 Acceptance: an embedder that fails on the second repository leaves the prior
-search results unchanged. A later successful reindex replaces them.
+search results unchanged. A later successful reindex replaces them. A failed
+transaction after table recreation restores the prior table and metadata.
 
 ### R5. Reject duplicate embedding indexes
 
@@ -241,6 +247,9 @@ Add or update regression tests for each defect:
 | `stale_revision_preserves_the_previous_vector` | Writer overwrites or deletes a same-space vector when the revision changes |
 | `index_skips_chunks_changed_during_embedding` | Index loop writes an embedding for a revision changed during provider latency |
 | `failed_all_repo_reindex_preserves_previous_index` | Destructive reindex failure leaving no usable index |
+| `all_repo_reindex_clears_config_changed_vectors` | Old-model vectors surviving an all-repository rebuild |
+| `all_repo_reindex_recreates_table_for_dimension_change` | Dimension change failing to recreate the vector table |
+| `failed_atomic_write_rolls_back_table_recreation` | Transaction failure leaving a half-recreated vector table |
 | `duplicate_embedding_indexes_are_rejected` | Empty vector accepted from malformed provider output |
 | `partial_reranker_scores_are_rejected` | Ranking change from incomplete reranker output |
 | `subsection_matches_return_one_record` | Duplicate hits for one record and subsection-first results |
@@ -269,10 +278,10 @@ tests that only assert a success path already covered by the suite.
    changes.
 2. Done in `a03de59`: R1 and its mismatch tests define the configuration
    contract the rest of the batch depends on.
-3. Done: R2 in `347f42e` and R3 in the working tree. Both change how current
-   revisions drive search and writes.
-4. Land R4 using the in-memory build and single-transaction replacement, with
-   the failure-path test.
+3. Done: R2 in `347f42e` and R3 in `e8d9c24`. Both change how current revisions
+   drive search and writes.
+4. Done: R4 uses the in-memory build and single-transaction replacement, with
+   failure and rollback tests.
 5. Land R5 through R7 as one small boundary-hardening change.
 6. Land R8 with the best matching chunk supplying `--include-text`.
 7. Run the full validation block and reread the complete diff for unrelated
