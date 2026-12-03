@@ -528,7 +528,9 @@ max_document_bytes = 2048
 - Embedding calls run outside database write transactions. After embedding, the
   writer re-reads the record revision in the write transaction. If the revision
   changed, the new embedding is discarded and the chunk remains pending for the
-  next run.
+  next run. An existing vector for that chunk is retained when it uses the same
+  model, dimension, and normalization, so search reports it as stale until the
+  next index run.
 - Transient provider failures retry with bounded backoff. Permanent failures
   leave the prior embedding in place and report the failed chunks.
 - `reindex` drops `vec_chunks` and `embedding_chunks`, recreates the vector table

@@ -2,9 +2,9 @@
 
 Last updated: 2026-12-02
 Reviewed target: `main` at `160d8d3`
-Status: R1 is committed as `a03de59` and R2 is implemented on 2026-12-02. R3
-through R6 and R8 remain pending. R7 is partially fixed because R1 replaced the
-index remediation messages.
+Status: R1 is committed as `a03de59`, R2 as `347f42e`, and R3 is implemented on
+2026-12-02. R4 through R6 and R8 remain pending. R7 is partially fixed because
+R1 replaced the index remediation messages.
 
 ## Purpose
 
@@ -13,7 +13,7 @@ and search paths into an implementation batch. The work is limited to the
 confirmed findings below. Do not fold in unrelated cleanup.
 
 Review evidence: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-and `cargo test --workspace` pass with 205 tests. The passing suite does not
+and `cargo test --workspace` pass with 207 tests. The passing suite does not
 cover the failure modes listed here.
 
 ## Decisions
@@ -109,6 +109,10 @@ Acceptance: index a record, then complete it. Default search excludes it and
 Priority: medium. Files: `crates/store-sqlite/src/index.rs`,
 `crates/store-sqlite/src/vector_index.rs`.
 
+Status: implemented. The vector writer resolves current revisions in its
+transaction, preserves same-space vectors for skipped chunks, and reports
+written and skipped counts separately.
+
 Current behavior: candidates are captured before provider calls and written
 afterward without rereading current revisions. An edit during embedding is
 committed with the old revision. A removal can be followed by a write that
@@ -121,10 +125,15 @@ Required behavior:
   transaction as the vector write.
 - Skip changed or removed candidates and count them in `IndexSummary::stale`.
   A run with skipped candidates is partial, not a complete index.
+- Preserve an existing vector for a skipped key when its model, dimension, and
+  normalization match the new metadata. Delete it when the vector space differs.
+- Count only chunks actually written in `IndexSummary::embedded` and
+  `IndexSummary::reused`.
 
-Acceptance: an embedder that mutates a record during `embed` results in no
-vector for the old revision and `stale > 0`. An embedder that removes a record
-during `embed` does not restore the removed chunk.
+Acceptance: an embedder that mutates a record during `embed` leaves the previous
+vector in place, reports it as stale, and does not overwrite it with the changed
+revision. An embedder that removes a record during `embed` does not restore a
+new chunk for the removed revision.
 
 ### R4. Make all-repository reindex atomic on failure
 
@@ -229,7 +238,8 @@ Add or update regression tests for each defect:
 | `query_validation_requires_the_vector_table` | Search when vector metadata exists but the vector table does not |
 | `terminal_transition_after_index_is_excluded` | Terminal record leaking through the default filter |
 | `removed_transition_after_index_is_excluded` | Removed record leaking through the default filter |
-| `changed_revision_is_skipped_during_write` | Embedding written for a revision changed during provider latency |
+| `stale_revision_preserves_the_previous_vector` | Writer overwrites or deletes a same-space vector when the revision changes |
+| `index_skips_chunks_changed_during_embedding` | Index loop writes an embedding for a revision changed during provider latency |
 | `failed_all_repo_reindex_preserves_previous_index` | Destructive reindex failure leaving no usable index |
 | `duplicate_embedding_indexes_are_rejected` | Empty vector accepted from malformed provider output |
 | `partial_reranker_scores_are_rejected` | Ranking change from incomplete reranker output |
@@ -259,8 +269,8 @@ tests that only assert a success path already covered by the suite.
    changes.
 2. Done in `a03de59`: R1 and its mismatch tests define the configuration
    contract the rest of the batch depends on.
-3. Land R2 and R3 together, since both change how current revisions drive search
-   and writes.
+3. Done: R2 in `347f42e` and R3 in the working tree. Both change how current
+   revisions drive search and writes.
 4. Land R4 using the in-memory build and single-transaction replacement, with
    the failure-path test.
 5. Land R5 through R7 as one small boundary-hardening change.

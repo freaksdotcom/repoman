@@ -4,11 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 use chrono::Utc;
-use repository_state_domain::{LinkDomain, RepositoryKey};
+use repository_state_domain::RepositoryKey;
 use repository_state_store::{EmbeddingConfig, IndexSummary};
 
 use crate::chunking::{ChunkCandidate, chunks_for_repository};
-use crate::vector_index::{StoredVectorChunk, VectorMetadata};
+use crate::vector_index::{StoredVectorChunk, VectorChunkKey, VectorMetadata, vector_chunk_key};
 use crate::{Embedder, SqliteStore, SqliteStoreError};
 
 const EMBED_BATCH_SIZE: usize = 32;
@@ -95,7 +95,7 @@ impl SqliteStore {
                 .into_iter()
                 .map(|chunk| {
                     (
-                        chunk_key(
+                        vector_chunk_key(
                             chunk.domain,
                             &chunk.record_id,
                             &chunk.section_id,
@@ -107,10 +107,11 @@ impl SqliteStore {
                 .collect::<HashMap<_, _>>();
             let mut desired_keys = HashSet::new();
             let mut stored = Vec::new();
+            let mut reused_keys: HashSet<VectorChunkKey> = HashSet::new();
             let mut to_embed = Vec::new();
             let mut reused = 0;
             for candidate in candidates {
-                let key = chunk_key(
+                let key = vector_chunk_key(
                     candidate.domain,
                     &candidate.record_id,
                     candidate.section_id.as_deref().unwrap_or(""),
@@ -126,8 +127,8 @@ impl SqliteStore {
                     let mut current = current.clone();
                     current.record_revision = candidate.record_revision;
                     stored.push(current);
+                    reused_keys.insert(key);
                     reused += 1;
-                    summary.reused += 1;
                     continue;
                 }
                 to_embed.push(candidate);
@@ -163,7 +164,6 @@ impl SqliteStore {
                 let vectors = embedder.embed(&texts)?;
                 for (candidate, vector) in batch.iter().zip(vectors) {
                     stored.push(stored_chunk(candidate, vector, config));
-                    summary.embedded += 1;
                 }
             }
             writeln!(
@@ -172,7 +172,11 @@ impl SqliteStore {
                 repository.as_str(),
                 stored.len()
             )?;
-            self.replace_vectors(repository, &metadata, &stored)?;
+            let write =
+                self.replace_vectors_with_reuse(repository, &metadata, &stored, &reused_keys)?;
+            summary.embedded += write.embedded;
+            summary.reused += write.reused;
+            summary.stale += write.stale;
         }
         Ok(summary)
     }
@@ -197,26 +201,11 @@ fn stored_chunk(
     }
 }
 
-fn chunk_key(
-    domain: LinkDomain,
-    record_id: &str,
-    section_id: &str,
-    chunk_index: usize,
-) -> (String, String, String, usize) {
-    (
-        domain.as_str().to_owned(),
-        record_id.to_owned(),
-        section_id.to_owned(),
-        chunk_index,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Utc;
-    use repository_state_domain::StateErrorCode;
-    use repository_state_domain::{Todo, TodoId};
+    use repository_state_domain::{Revision, StateErrorCode, Todo, TodoId};
     use repository_state_store::{EmbeddingModel, RecordStore, VectorDimension};
 
     struct FakeEmbedder;
@@ -234,6 +223,25 @@ mod tests {
             dimension: VectorDimension::new(2).unwrap(),
             normalize: true,
             chunk_max_bytes: 4096,
+        }
+    }
+
+    struct MutatingEmbedder {
+        database_path: std::path::PathBuf,
+        repository: RepositoryKey,
+    }
+
+    impl Embedder for MutatingEmbedder {
+        fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, crate::EmbedError> {
+            let mut store = SqliteStore::open(&self.database_path).unwrap();
+            let mut todo = store
+                .todo(&self.repository, &TodoId::new("t1"))
+                .unwrap()
+                .unwrap();
+            todo.set_title("Changed during embed");
+            todo.touch(Utc::now());
+            store.save_todo(&self.repository, todo, None).unwrap();
+            Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect())
         }
     }
 
@@ -402,5 +410,85 @@ mod tests {
             store.vector_metadata().unwrap().unwrap().embedding_model,
             EmbeddingModel::new("model-b")
         );
+    }
+
+    #[test]
+    fn index_skips_chunks_changed_during_embedding() {
+        let path = std::env::temp_dir().join(format!(
+            "repository-state-index-race-{}-{}.sqlite3",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cleanup = || {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+            let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+        };
+        cleanup();
+
+        let repository = RepositoryKey::new("repo1");
+        let config = embedding_config();
+        {
+            let mut store = SqliteStore::open(&path).unwrap();
+            store
+                .save_todo(
+                    &repository,
+                    Todo::new(TodoId::new("t1"), "Original", Utc::now()),
+                    None,
+                )
+                .unwrap();
+            let mut progress = Vec::new();
+            store
+                .index_repositories(
+                    std::slice::from_ref(&repository),
+                    &config,
+                    &FakeEmbedder,
+                    false,
+                    false,
+                    &mut progress,
+                )
+                .unwrap();
+
+            let mut todo = store
+                .todo(&repository, &TodoId::new("t1"))
+                .unwrap()
+                .unwrap();
+            todo.set_title("Changed before index");
+            todo.touch(Utc::now());
+            store
+                .save_todo(&repository, todo, Some(Revision::FIRST))
+                .unwrap();
+
+            let embedder = MutatingEmbedder {
+                database_path: path.clone(),
+                repository: repository.clone(),
+            };
+            let summary = store
+                .index_repositories(
+                    std::slice::from_ref(&repository),
+                    &config,
+                    &embedder,
+                    false,
+                    false,
+                    &mut progress,
+                )
+                .unwrap();
+            assert_eq!(summary.embedded, 0);
+            assert_eq!(summary.reused, 0);
+            assert_eq!(summary.stale, 1);
+
+            let chunks = store.vector_chunks(&repository).unwrap();
+            assert_eq!(chunks.len(), 1);
+            assert_eq!(chunks[0].text, "Original");
+            let hits = store
+                .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
+                .unwrap();
+            assert_eq!(hits.len(), 1);
+            assert!(hits[0].stale);
+        }
+        cleanup();
     }
 }
