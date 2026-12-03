@@ -4,6 +4,7 @@ pub mod bootstrap;
 pub mod config;
 pub mod context;
 pub mod diag;
+pub mod links;
 pub mod output;
 pub mod plan;
 pub mod repository;

@@ -735,7 +735,7 @@ repository-state todo add|edit|claim|block|resume|complete|reopen|remove|restore
 repository-state context add|edit|read|list|sections|inspect|remove|restore|history
 repository-state plans add|edit|start|block|step|complete|cancel|remove|restore|
                        read|list|history
-repository-state link add|remove|list
+repository-state links list [--include-removed]
 repository-state history show|prune
 ```
 
