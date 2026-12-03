@@ -508,6 +508,9 @@ max_document_bytes = 2048
   fail with `state-embedding-unconfigured`. State writes still work.
 - Embedding provider failures return `state-embedding-unavailable` and never
   roll back a state mutation, because indexing is separate from state writes.
+- An embedding response must contain exactly one vector for each input with a
+  unique index. Duplicate, missing, or out-of-range indexes are rejected before
+  storage.
 - Reranker failures return `state-reranker-unavailable`. They do not alter the
   vector index.
 - The provider receives record text. Do not configure a provider that cannot
@@ -601,7 +604,8 @@ When `--rerank` is passed, `[reranker]` must be configured. The vector scan
 retrieves up to `candidates` results, the reranker scores the full chunk text
 against the query, and results are ordered by `relevance_score` descending
 before the `--limit` truncation. Without `--rerank`, results remain ordered by
-vector distance.
+vector distance. The reranker must return exactly one score per submitted
+document; partial score sets are rejected.
 
 ### sqlite-vec integration
 

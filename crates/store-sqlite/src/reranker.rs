@@ -160,6 +160,12 @@ fn validate_scores(
             score: item.relevance_score,
         });
     }
+    if scores.len() != document_count {
+        return Err(RerankError::Response(format!(
+            "expected {document_count} relevance scores, got {}",
+            scores.len()
+        )));
+    }
     Ok(scores)
 }
 
@@ -248,6 +254,19 @@ mod tests {
             .is_err()
         );
         assert!(validate_scores(Vec::new(), 0).is_err());
+    }
+
+    #[test]
+    fn rejects_partial_score_sets() {
+        let error = validate_scores(
+            vec![RerankItem {
+                index: 0,
+                relevance_score: 0.5,
+            }],
+            2,
+        )
+        .unwrap_err();
+        assert!(matches!(error, RerankError::Response(_)));
     }
 
     #[test]

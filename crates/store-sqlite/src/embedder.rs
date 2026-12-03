@@ -98,22 +98,8 @@ impl Embedder for HttpEmbedder {
                             response.data.len()
                         )));
                     }
-                    let mut vectors = vec![Vec::new(); texts.len()];
-                    for item in response.data {
-                        if item.index >= vectors.len() {
-                            return Err(EmbedError::Response(format!(
-                                "vector index {} is outside the batch",
-                                item.index
-                            )));
-                        }
-                        if item.embedding.len() != self.dimension {
-                            return Err(EmbedError::Dimension {
-                                expected: self.dimension,
-                                actual: item.embedding.len(),
-                            });
-                        }
-                        vectors[item.index] = item.embedding;
-                    }
+                    let mut vectors =
+                        decode_embeddings(response.data, texts.len(), self.dimension)?;
                     if self.normalize {
                         for vector in &mut vectors {
                             normalize(vector);
@@ -147,8 +133,43 @@ struct EmbeddingResponse {
 #[derive(Debug, Deserialize)]
 struct EmbeddingItem {
     embedding: Vec<f32>,
-    #[serde(default)]
     index: usize,
+}
+
+fn decode_embeddings(
+    items: Vec<EmbeddingItem>,
+    expected: usize,
+    dimension: usize,
+) -> Result<Vec<Vec<f32>>, EmbedError> {
+    let mut vectors = vec![None; expected];
+    for item in items {
+        if item.index >= expected {
+            return Err(EmbedError::Response(format!(
+                "vector index {} is outside the batch",
+                item.index
+            )));
+        }
+        if vectors[item.index].is_some() {
+            return Err(EmbedError::Response(format!(
+                "duplicate vector index {}",
+                item.index
+            )));
+        }
+        if item.embedding.len() != dimension {
+            return Err(EmbedError::Dimension {
+                expected: dimension,
+                actual: item.embedding.len(),
+            });
+        }
+        vectors[item.index] = Some(item.embedding);
+    }
+    vectors
+        .into_iter()
+        .enumerate()
+        .map(|(index, vector)| {
+            vector.ok_or_else(|| EmbedError::Response(format!("missing vector for index {index}")))
+        })
+        .collect()
 }
 
 fn embeddings_url(endpoint: &str) -> String {
@@ -203,5 +224,37 @@ mod tests {
         };
         let value = serde_json::to_value(request).unwrap();
         assert_eq!(value["dimensions"], 512);
+    }
+
+    fn item(index: usize, value: f32) -> EmbeddingItem {
+        EmbeddingItem {
+            index,
+            embedding: vec![value, value],
+        }
+    }
+
+    #[test]
+    fn decode_embeddings_orders_vectors_by_index() {
+        let vectors = decode_embeddings(vec![item(1, 2.0), item(0, 1.0)], 2, 2).unwrap();
+        assert_eq!(vectors, vec![vec![1.0, 1.0], vec![2.0, 2.0]]);
+    }
+
+    #[test]
+    fn decode_embeddings_rejects_duplicate_indexes() {
+        let error = decode_embeddings(vec![item(0, 1.0), item(0, 2.0)], 2, 2).unwrap_err();
+        assert!(matches!(error, EmbedError::Response(_)));
+    }
+
+    #[test]
+    fn decode_embeddings_rejects_missing_vectors() {
+        let error = decode_embeddings(vec![item(0, 1.0)], 2, 2).unwrap_err();
+        assert!(matches!(error, EmbedError::Response(_)));
+    }
+
+    #[test]
+    fn embedding_response_requires_index() {
+        assert!(
+            serde_json::from_str::<EmbeddingResponse>(r#"{"data":[{"embedding":[1.0]}]}"#).is_err()
+        );
     }
 }

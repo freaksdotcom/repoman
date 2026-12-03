@@ -2,9 +2,9 @@
 
 Last updated: 2026-12-02
 Reviewed target: `main` at `160d8d3`
-Status: R1 is committed as `a03de59`, R2 as `347f42e`, R3 as `e8d9c24`, and R4
-is implemented on 2026-12-02. R5, R6, and R8 remain pending. R7 is partially
-fixed because R1 replaced the index remediation messages.
+Status: R1 through R7 are implemented. R8 remains pending. Commits are `a03de59`
+for R1, `347f42e` for R2, `e8d9c24` for R3, `e2955e0` for R4, and `8ead680` for
+the configurable embedding worker pool.
 
 ## Purpose
 
@@ -13,7 +13,7 @@ and search paths into an implementation batch. The work is limited to the
 confirmed findings below. Do not fold in unrelated cleanup.
 
 Review evidence: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-and `cargo test --workspace` pass with 216 tests. The passing suite does not
+and `cargo test --workspace` pass with 221 tests. The passing suite does not
 cover the failure modes listed here.
 
 ## Decisions
@@ -164,12 +164,16 @@ transaction after table recreation restores the prior table and metadata.
 
 Priority: medium. File: `crates/store-sqlite/src/embedder.rs`.
 
-Current behavior: response slots start empty, and provider items are assigned by
-index without duplicate detection. A response with the expected item count but a
-repeated index leaves an empty vector that is returned as valid.
+Status: implemented. The response parser requires an index, rejects duplicate
+indexes, and rejects any unfilled slot.
+
+Original behavior: response slots started empty, and provider items were
+assigned by index without duplicate detection. A response with the expected
+item count but a repeated index left an empty vector that was returned as valid.
 
 Required behavior: track seen indexes and reject a duplicate as
-`EmbedError::Response`. Reject any unfilled slot before returning the batch.
+`EmbedError::Response`. Require the `index` field. Reject any unfilled slot
+before returning the batch.
 
 Acceptance: a provider response with two items at index 0 is rejected, and no
 empty vector reaches storage.
@@ -178,9 +182,12 @@ empty vector reaches storage.
 
 Priority: low. File: `crates/store-sqlite/src/reranker.rs`.
 
-Current behavior: validation checks bounds and duplicates but not coverage. The
-request asks for `top_n = documents.len()`, so a partial response is malformed.
-Unscored candidates then sort behind scored ones and change the ranking.
+Status: implemented. Validation requires exactly one score per document.
+
+Original behavior: validation checked bounds and duplicates but not coverage.
+The request asks for `top_n = documents.len()`, so a partial response was
+malformed. Unscored candidates then sorted behind scored ones and changed the
+ranking.
 
 Required behavior: require exactly one score per requested document. Return
 `RerankError::Response` when coverage is incomplete.
@@ -193,8 +200,10 @@ of producing a partially reordered result.
 Priority: low. Files: `crates/store-sqlite/src/index.rs`,
 `cli/src/vector_cli.rs`.
 
-Remaining behavior: the `--repo` conflict message in `cli/src/vector_cli.rs`
-still says `--all`. R1 replaced the index messages.
+Status: implemented. The remaining conflict message uses `--all-repos`.
+
+Original behavior: the `--repo` conflict message in `cli/src/vector_cli.rs`
+said `--all`. R1 replaced the index messages.
 
 Required behavior: every remediation message points to
 `repository-state --all-repos reindex`, and the `--repo` conflict message uses
@@ -250,8 +259,10 @@ Add or update regression tests for each defect:
 | `all_repo_reindex_clears_config_changed_vectors` | Old-model vectors surviving an all-repository rebuild |
 | `all_repo_reindex_recreates_table_for_dimension_change` | Dimension change failing to recreate the vector table |
 | `failed_atomic_write_rolls_back_table_recreation` | Transaction failure leaving a half-recreated vector table |
-| `duplicate_embedding_indexes_are_rejected` | Empty vector accepted from malformed provider output |
-| `partial_reranker_scores_are_rejected` | Ranking change from incomplete reranker output |
+| `decode_embeddings_rejects_duplicate_indexes` | Empty vector accepted from a duplicate provider index |
+| `decode_embeddings_rejects_missing_vectors` | Missing vector accepted from a short provider response |
+| `embedding_response_requires_index` | Provider index silently defaulted to zero |
+| `rejects_partial_score_sets` | Ranking change from incomplete reranker output |
 | `subsection_matches_return_one_record` | Duplicate hits for one record and subsection-first results |
 
 Each new test must fail against the unfixed code before the fix. Do not add
@@ -282,7 +293,7 @@ tests that only assert a success path already covered by the suite.
    drive search and writes.
 4. Done: R4 uses the in-memory build and single-transaction replacement, with
    failure and rollback tests.
-5. Land R5 through R7 as one small boundary-hardening change.
+5. Done: R5 through R7 harden the provider boundaries and CLI wording.
 6. Land R8 with the best matching chunk supplying `--include-text`.
 7. Run the full validation block and reread the complete diff for unrelated
    edits.

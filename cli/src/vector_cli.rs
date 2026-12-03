@@ -235,7 +235,7 @@ fn run_index_mode(
     rebuild: bool,
 ) -> anyhow::Result<()> {
     if all_repos && repo.is_some() {
-        bail!("--repo and --all cannot be combined");
+        bail!("--repo and --all-repos cannot be combined");
     }
     let (_, config) = config::load_default_config().context("load config")?;
     let embedding = config
