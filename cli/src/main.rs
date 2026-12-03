@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
-use repository_state::{context, diag, todo};
+use repository_state::{context, diag, plan, todo};
 
 /// Repository-scoped state for agents and developers.
 #[derive(Debug, Parser)]
@@ -33,6 +33,9 @@ enum Command {
     Diag,
     /// List or inspect context topics for the selected repository.
     Context(ContextArgs),
+    /// List or inspect plans for the selected repository.
+    #[command(alias = "plan")]
+    Plans(PlanArgs),
     /// List or inspect todos for the selected repository.
     Todo(TodoArgs),
 }
@@ -41,6 +44,12 @@ enum Command {
 struct ContextArgs {
     #[command(subcommand)]
     command: context::ContextCommand,
+}
+
+#[derive(Debug, Args)]
+struct PlanArgs {
+    #[command(subcommand)]
+    command: Option<plan::PlanCommand>,
 }
 
 #[derive(Debug, Args)]
@@ -62,6 +71,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Context(args) => {
             context::run(cli.repo, cli.db, cli.json, cli.all_repos, args.command)
         }
+        Command::Plans(args) => plan::run(cli.repo, cli.db, cli.json, cli.all_repos, args.command),
         Command::Todo(args) => todo::run(cli.repo, cli.db, cli.json, cli.all_repos, args.command),
     }
 }

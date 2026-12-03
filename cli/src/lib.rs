@@ -4,5 +4,6 @@ pub mod config;
 pub mod context;
 pub mod diag;
 pub mod output;
+pub mod plan;
 pub mod repository;
 pub mod todo;
