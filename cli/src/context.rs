@@ -391,6 +391,8 @@ struct CatalogEntry {
     /// UTF-8 bytes in the topic description and section text, not serialized
     /// JSON.
     bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_verified_at: Option<DateTime<Utc>>,
     tags: Vec<String>,
     links: Vec<CatalogLink>,
     headings: Vec<CatalogHeading>,
@@ -455,6 +457,7 @@ fn catalog_entry(
         status: status_label(topic.status()),
         updated_at: topic.meta().updated_at(),
         bytes: content_bytes(topic),
+        last_verified_at: topic.last_verified_at(),
         tags: topic.tags().iter().cloned().collect(),
         links: catalog_links(links),
         headings: catalog_headings(topic.sections()),
@@ -517,6 +520,14 @@ fn human_read(topics: &[ContextTopic]) -> String {
 fn render_topic(topic: &ContextTopic) -> String {
     let mut output = String::new();
     let _ = writeln!(output, "# {}", topic.title());
+    if let Some(last_verified) = topic.last_verified_at() {
+        output.push('\n');
+        let _ = writeln!(
+            output,
+            "Last verified: {}",
+            last_verified.format("%Y-%m-%d")
+        );
+    }
     if !topic.description().trim().is_empty() {
         output.push('\n');
         output.push_str(topic.description().trim());
@@ -834,6 +845,16 @@ mod tests {
         assert_eq!(
             output,
             "# Topic title\n\nSummary\n\n## Parent\n\nParent body\n\n### Child\n\nChild body\n"
+        );
+    }
+
+    #[test]
+    fn renders_last_verified_before_the_description() {
+        let mut topic = topic("Summary", Vec::new());
+        topic.set_last_verified_at(Some(at(0)));
+        assert_eq!(
+            render_topic(&topic),
+            "# Topic title\n\nLast verified: 1970-01-01\n\nSummary\n"
         );
     }
 

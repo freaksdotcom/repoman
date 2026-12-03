@@ -172,6 +172,11 @@ pub fn map_context(
         parsed.description,
         created_at,
     );
+    topic.set_last_verified_at(parsed.last_verified.map(|date| {
+        date.and_hms_opt(0, 0, 0)
+            .expect("midnight is a valid time")
+            .and_utc()
+    }));
     topic.set_revision(revision);
     topic.set_status(context_status(
         &body.status,

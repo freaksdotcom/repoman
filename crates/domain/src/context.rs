@@ -99,6 +99,9 @@ pub struct ContextTopic {
     meta: RecordMeta<TopicId>,
     /// Short description of the topic.
     description: String,
+    /// When the topic's facts were last explicitly rechecked.
+    #[serde(default)]
+    last_verified_at: Option<DateTime<Utc>>,
     /// Canonical ordered section tree. The structure is stored directly and is
     /// never rebuilt by parsing a Markdown field.
     sections: Vec<ContextSection>,
@@ -121,6 +124,7 @@ impl ContextTopic {
         Self {
             meta: RecordMeta::new(id, title, Status::Active, created_at),
             description: description.into(),
+            last_verified_at: None,
             sections: Vec::new(),
             tags: Tags::default(),
         }
@@ -145,12 +149,14 @@ impl ContextTopic {
     pub fn from_parts(
         meta: RecordMeta<TopicId>,
         description: impl Into<String>,
+        last_verified_at: Option<DateTime<Utc>>,
         sections: Vec<ContextSection>,
         tags: Tags,
     ) -> Self {
         Self {
             meta,
             description: description.into(),
+            last_verified_at,
             sections,
             tags,
         }
@@ -159,6 +165,11 @@ impl ContextTopic {
     /// Returns the topic description.
     pub fn description(&self) -> &str {
         &self.description
+    }
+
+    /// Returns when the topic's facts were last explicitly rechecked.
+    pub fn last_verified_at(&self) -> Option<DateTime<Utc>> {
+        self.last_verified_at
     }
 
     /// Returns the root sections.
@@ -184,6 +195,11 @@ impl ContextTopic {
     /// Sets the topic description.
     pub fn set_description(&mut self, description: impl Into<String>) {
         self.description = description.into();
+    }
+
+    /// Sets when the topic's facts were last explicitly rechecked.
+    pub fn set_last_verified_at(&mut self, at: Option<DateTime<Utc>>) {
+        self.last_verified_at = at;
     }
 
     /// Replaces the root sections.
@@ -303,6 +319,7 @@ mod tests {
                 None,
             ),
             String::new(),
+            None,
             Vec::new(),
             Tags::default(),
         );
@@ -348,6 +365,7 @@ mod tests {
         assert_eq!(topic.meta().created_at(), at);
         assert_eq!(topic.meta().updated_at(), at);
         assert_eq!(topic.description(), "Summary");
+        assert_eq!(topic.last_verified_at(), None);
         assert!(topic.sections().is_empty());
         assert!(topic.tags().is_empty());
     }
@@ -359,6 +377,7 @@ mod tests {
         topic.set_title("New title");
         topic.set_status(Status::Blocked(BlockedState::new()));
         topic.set_description("New summary");
+        topic.set_last_verified_at(Some(at));
         topic.set_tags(Tags::try_from(vec!["ops".to_owned()]).unwrap());
         topic.set_sections(vec![ContextSection::new(
             SectionId::new("s1"),
@@ -369,6 +388,7 @@ mod tests {
         assert_eq!(topic.meta().title(), "New title");
         assert_eq!(topic.meta().status(), &Status::Blocked(BlockedState::new()));
         assert_eq!(topic.description(), "New summary");
+        assert_eq!(topic.last_verified_at(), Some(at));
         assert_eq!(
             topic.tags().iter().map(String::as_str).collect::<Vec<_>>(),
             ["ops"]

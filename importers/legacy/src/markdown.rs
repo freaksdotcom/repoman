@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use chrono::NaiveDate;
 use repository_state_domain::{ContextSection, SectionId};
 
 #[derive(Debug, Clone)]
@@ -32,6 +33,8 @@ fn atx_heading(line: &str) -> Option<(u8, String)> {
 pub struct ParsedContext {
     /// Topic title supplied by the first H1, or the caller's fallback.
     pub title: String,
+    /// Explicit verification date extracted from the top-level content.
+    pub last_verified: Option<NaiveDate>,
     /// Top-level body text before the first stored section.
     pub description: String,
     /// Nested sections below the title.
@@ -64,14 +67,33 @@ pub fn parse_context(content: &str, default_title: &str) -> ParsedContext {
         }
         None => (default_title.to_owned(), intro.trim().to_owned()),
     };
+    let (last_verified, description) = split_last_verified(&description);
     let mut slugs = HashMap::new();
     let mut index = 0;
     let sections = build_nodes(&flat, &mut index, 0, &mut slugs);
     ParsedContext {
         title,
+        last_verified,
         description,
         sections,
     }
+}
+
+fn split_last_verified(description: &str) -> (Option<NaiveDate>, String) {
+    let description = description.trim();
+    if description.is_empty() {
+        return (None, String::new());
+    }
+    let (first, rest) = description.split_once('\n').unwrap_or((description, ""));
+    let Some(last_verified) = last_verified_date(first) else {
+        return (None, description.to_owned());
+    };
+    (Some(last_verified), rest.trim().to_owned())
+}
+
+fn last_verified_date(line: &str) -> Option<NaiveDate> {
+    let value = line.trim().strip_prefix("Last verified:")?.trim();
+    NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
 }
 
 fn parse_flat(content: &str) -> (String, Vec<FlatSection>) {
@@ -176,12 +198,14 @@ fn slugify(heading: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::NaiveDate;
 
     #[test]
     fn nests_sections_by_heading_level() {
         let content = "# Top\n\nintro\n\n## Child\n\nchild body\n\n### Grandchild\n\ngrandchild body\n\n## Sibling\n\nsibling body\n";
         let parsed = parse_context(content, "Title");
         assert_eq!(parsed.title, "Top");
+        assert_eq!(parsed.last_verified, None);
         assert_eq!(parsed.description, "intro");
         assert_eq!(parsed.sections.len(), 2);
         let child = &parsed.sections[0];
@@ -196,6 +220,7 @@ mod tests {
         let content = "# Top\n\n```\n# Not a heading\n```\n\n## Child\n\nbody\n";
         let parsed = parse_context(content, "Title");
         assert_eq!(parsed.title, "Top");
+        assert_eq!(parsed.last_verified, None);
         assert_eq!(parsed.description, "```\n# Not a heading\n```");
         assert_eq!(parsed.sections.len(), 1);
         assert_eq!(parsed.sections[0].heading(), "Child");
@@ -222,6 +247,7 @@ mod tests {
         let content = "# Real Title\n\nFirst paragraph\ncontinues here.\n\nSecond.\n";
         let parsed = parse_context(content, "Fallback");
         assert_eq!(parsed.title, "Real Title");
+        assert_eq!(parsed.last_verified, None);
         assert_eq!(
             parsed.description,
             "First paragraph\ncontinues here.\n\nSecond."
@@ -237,5 +263,29 @@ mod tests {
         assert_eq!(parsed.description, "preamble\n\nbody");
         assert_eq!(parsed.sections.len(), 1);
         assert_eq!(parsed.sections[0].heading(), "Child");
+    }
+
+    #[test]
+    fn extracts_last_verified_from_top_level_content() {
+        let content = "# Title\n\nLast verified: 2026-08-16\n\nScope: docs.\n\n## Child\n\nbody\n";
+        let parsed = parse_context(content, "Fallback");
+        assert_eq!(parsed.title, "Title");
+        assert_eq!(
+            parsed.last_verified,
+            Some(NaiveDate::from_ymd_opt(2026, 8, 16).expect("valid date"))
+        );
+        assert_eq!(parsed.description, "Scope: docs.");
+        assert_eq!(parsed.sections.len(), 1);
+    }
+
+    #[test]
+    fn invalid_last_verified_stays_in_description() {
+        let content = "# Title\n\nLast verified: YYYY-MM-DD\n\nScope: docs.\n";
+        let parsed = parse_context(content, "Fallback");
+        assert_eq!(parsed.last_verified, None);
+        assert_eq!(
+            parsed.description,
+            "Last verified: YYYY-MM-DD\n\nScope: docs."
+        );
     }
 }

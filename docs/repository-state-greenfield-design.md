@@ -206,6 +206,7 @@ CREATE TABLE context_topic_snapshots (
     status TEXT NOT NULL CHECK (status IN ('draft', 'open', 'active', 'blocked', 'terminal')),
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
+    last_verified_at TEXT,
     sections_json TEXT NOT NULL DEFAULT '[]',
     tags_json TEXT NOT NULL DEFAULT '[]',
     blocking_reason TEXT,
@@ -642,6 +643,8 @@ database path is supplied, the importer persists through `SqliteStore::import`.
 - Section and topic fields are private. IDs are immutable, and the section tree
   changes only through the section and topic mutators.
 - Duplicate headings are allowed when section IDs differ.
+- `last_verified_at` records the most recent explicit verification date. It is
+  optional and independent of `updated_at`, which changes on every edit.
 - Updating a topic appends one full topic snapshot, not per-section rows.
 - Context topics use the shared live statuses and terminal state. A removed
   topic uses terminal reason `removed` and is excluded from default reads.

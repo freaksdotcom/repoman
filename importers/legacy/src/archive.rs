@@ -842,7 +842,7 @@ mod tests {
         let connection = setup();
         let context_body = serde_json::json!({
             "id": "c1",
-            "content": "# Topic\n\nFirst paragraph.\n\n## Child\n\nChild body.",
+            "content": "# Topic\n\nLast verified: 2026-08-14\n\nFirst paragraph.\n\n## Child\n\nChild body.",
             "status": "current",
             "tags": ["docs"],
             "created_at": "2026-08-14T00:00:00Z",
@@ -906,6 +906,14 @@ mod tests {
         let context = &archive.contexts[0].record;
         assert_eq!(context.meta().title(), "Topic");
         assert_eq!(context.description(), "First paragraph.");
+        assert_eq!(
+            context.last_verified_at(),
+            Some(
+                DateTime::parse_from_rfc3339("2026-08-14T00:00:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc)
+            )
+        );
         assert_eq!(context.sections().len(), 1);
         assert_eq!(context.sections()[0].heading(), "Child");
         assert_eq!(context.sections()[0].description(), "Child body.");

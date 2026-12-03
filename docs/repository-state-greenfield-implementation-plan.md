@@ -423,6 +423,9 @@ never parses Markdown for structure.
 - The first H1 supplies the topic title and is not stored as a section.
 - Content before the first H1 and the H1 body before the next heading become the
   top-level description.
+- A leading `Last verified: YYYY-MM-DD` line is removed from the description and
+  stored in `last_verified_at` at midnight UTC. Invalid verification lines stay
+  in the description.
 - Each remaining heading starts a section. The body runs until the next heading.
   Nest the section under the nearest preceding heading with a lower level.
 - Section ID is the slugified heading. Duplicate slugs get `-2`, `-3`, and so

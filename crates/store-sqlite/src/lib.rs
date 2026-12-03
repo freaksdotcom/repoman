@@ -704,7 +704,7 @@ impl RecordStore for SqliteStore {
 
 const TODO_COLUMNS: &str = "todo_id, revision, title, description, status, owner, sort_order, verification, blocking_reason, review_after, blocked_by_domain, blocked_by_id, tags_json, created_at, updated_at, started_at, terminal_at, terminal_reason";
 const PLAN_COLUMNS: &str = "plan_id, revision, title, description, mode, owner, steps_json, tags_json, status, blocking_reason, review_after, blocked_by_domain, blocked_by_id, cancellation_reason, verification, created_at, updated_at, started_at, terminal_at, terminal_reason";
-const CONTEXT_COLUMNS: &str = "topic_id, revision, title, description, sections_json, tags_json, status, blocking_reason, review_after, blocked_by_domain, blocked_by_id, created_at, updated_at, started_at, terminal_at, terminal_reason";
+const CONTEXT_COLUMNS: &str = "topic_id, revision, title, description, last_verified_at, sections_json, tags_json, status, blocking_reason, review_after, blocked_by_domain, blocked_by_id, created_at, updated_at, started_at, terminal_at, terminal_reason";
 const LINK_COLUMNS: &str = "link_id, revision, status, blocking_reason, review_after, blocked_by_domain, blocked_by_id, source_domain, source_id, target_domain, target_id, link_type, created_at, updated_at, started_at, terminal_at, terminal_reason";
 
 struct TodoRow {
@@ -756,6 +756,7 @@ struct ContextRow {
     revision: i64,
     title: String,
     description: String,
+    last_verified_at: Option<String>,
     sections_json: String,
     tags_json: String,
     status: String,
@@ -844,18 +845,19 @@ fn context_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContextRow> {
         revision: row.get(1)?,
         title: row.get(2)?,
         description: row.get(3)?,
-        sections_json: row.get(4)?,
-        tags_json: row.get(5)?,
-        status: row.get(6)?,
-        blocking_reason: row.get(7)?,
-        review_after: row.get(8)?,
-        blocked_by_domain: row.get(9)?,
-        blocked_by_id: row.get(10)?,
-        created_at: row.get(11)?,
-        updated_at: row.get(12)?,
-        started_at: row.get(13)?,
-        terminal_at: row.get(14)?,
-        terminal_reason: row.get(15)?,
+        last_verified_at: row.get(4)?,
+        sections_json: row.get(5)?,
+        tags_json: row.get(6)?,
+        status: row.get(7)?,
+        blocking_reason: row.get(8)?,
+        review_after: row.get(9)?,
+        blocked_by_domain: row.get(10)?,
+        blocked_by_id: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
+        started_at: row.get(14)?,
+        terminal_at: row.get(15)?,
+        terminal_reason: row.get(16)?,
     })
 }
 
@@ -967,6 +969,7 @@ fn context_from_row(row: ContextRow) -> Result<ContextTopic, SqliteStoreError> {
     Ok(ContextTopic::from_parts(
         meta,
         row.description,
+        opt_time(row.last_verified_at.as_deref())?,
         serde_json::from_str::<Vec<ContextSection>>(&row.sections_json)?,
         serde_json::from_str(&row.tags_json)?,
     ))
@@ -1157,10 +1160,10 @@ fn insert_context_snapshot(
     let block = stored_block(context.meta().status());
     let sql = format!(
         "INSERT INTO context_topic_snapshots (
-            repository_id, topic_id, revision, title, description, sections_json, tags_json,
+            repository_id, topic_id, revision, title, description, last_verified_at, sections_json, tags_json,
             status, blocking_reason, review_after, blocked_by_domain, blocked_by_id,
             created_at, updated_at, started_at, terminal_at, terminal_reason
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17){}",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18){}",
         conflict.on_conflict("repository_id, topic_id, revision"),
     );
     let inserted = connection.execute(
@@ -1171,6 +1174,7 @@ fn insert_context_snapshot(
             revision.get() as i64,
             context.meta().title(),
             context.description(),
+            context.last_verified_at().map(format_time),
             serde_json::to_string(context.sections())?,
             serde_json::to_string(context.tags())?,
             context.meta().status().as_str(),
@@ -1527,6 +1531,7 @@ CREATE TABLE IF NOT EXISTS context_topic_snapshots (
     revision INTEGER NOT NULL,
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
+    last_verified_at TEXT,
     sections_json TEXT NOT NULL DEFAULT '[]',
     tags_json TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL CHECK (status IN ('draft','open','active','blocked','terminal')),
@@ -1773,6 +1778,7 @@ mod tests {
 
         let mut context = ContextTopic::new(TopicId::new("c1"), "Topic", "Description", at(0));
         context.add_section(ContextSection::new(SectionId::new("s1"), "Heading", "Body"));
+        context.set_last_verified_at(Some(at(0)));
         store.save_context(&repository, context, None).unwrap();
 
         let source = RecordRef::new(LinkDomain::Plan, "p1");
@@ -1795,6 +1801,7 @@ mod tests {
             .context(&repository, &TopicId::new("c1"))
             .unwrap()
             .expect("context exists");
+        assert_eq!(context.last_verified_at(), Some(at(0)));
         assert_eq!(context.sections().len(), 1);
         assert_eq!(store.links_from(&repository, &source).unwrap().len(), 1);
         assert_eq!(store.links_to(&repository, &target).unwrap().len(), 1);
