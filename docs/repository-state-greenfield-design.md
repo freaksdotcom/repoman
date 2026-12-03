@@ -466,6 +466,9 @@ normalize = true
 chunk_max_bytes = 4096
 ```
 
+- `dimension` is sent to the provider as the OpenAI-compatible `dimensions`
+  request field and is also used as the `vec0` table width. The provider must
+  return exactly that width; a mismatch is an error.
 - `REPOSITORY_STATE_EMBEDDING_API_KEY` supplies the API key and is never stored
   in the config file or database.
 - `diag` reports the config path, whether it exists, load errors, and the

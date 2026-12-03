@@ -238,6 +238,8 @@ snapshots that have no legacy event.
   with the configured dimension when vector configuration is present.
 - Implement an `Embedder` trait with an OpenAI-compatible HTTP provider and a
   deterministic fake provider for tests.
+- Send the configured embedding dimension as the provider `dimensions` request
+  field and validate the returned vector width against it.
 - Add chunking for todos, context sections, and plans. Split sections longer
   than 4 KiB at paragraph boundaries.
 - Implement `index`, `reindex`, `search`, and `vector status`.

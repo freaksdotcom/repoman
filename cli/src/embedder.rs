@@ -63,6 +63,7 @@ impl Embedder for HttpEmbedder {
         let request = EmbeddingRequest {
             model: &self.model,
             input: texts,
+            dimensions: self.dimension,
         };
         let mut last_error = String::new();
         for attempt in 0..3 {
@@ -132,6 +133,8 @@ impl Embedder for HttpEmbedder {
 struct EmbeddingRequest<'a> {
     model: &'a str,
     input: &'a [String],
+    /// Requests the configured Matryoshka output width from the provider.
+    dimensions: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,5 +189,17 @@ mod tests {
         normalize(&mut vector);
         assert!((vector[0] - 0.6).abs() < 1e-6);
         assert!((vector[1] - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn embedding_request_sends_the_configured_dimensions() {
+        let input = vec!["hello".to_owned()];
+        let request = EmbeddingRequest {
+            model: "qwen3-embedding",
+            input: &input,
+            dimensions: 512,
+        };
+        let value = serde_json::to_value(request).unwrap();
+        assert_eq!(value["dimensions"], 512);
     }
 }
