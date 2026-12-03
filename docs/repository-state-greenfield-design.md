@@ -451,9 +451,24 @@ record-level chunks. `chunk_index` orders split pieces of one section.
 
 - The binary defines an `Embedder` boundary with an OpenAI-compatible HTTP
   implementation for v1 and a deterministic fake implementation for tests.
-- Configuration comes from `REPOSITORY_STATE_EMBEDDING_URL`,
-  `REPOSITORY_STATE_EMBEDDING_MODEL`, `REPOSITORY_STATE_EMBEDDING_API_KEY`, and
-  `REPOSITORY_STATE_EMBEDDING_DIM`.
+- Global settings come from `$XDG_CONFIG_HOME/repository-state/config.toml` or
+  `$HOME/.config/repository-state/config.toml`. `REPOSITORY_STATE_CONFIG`
+  overrides the path.
+- Embedding settings use this shape:
+
+```toml
+[embedding]
+endpoint = "https://embeddings.example/v1"
+model = "text-embedding-3-small"
+dimension = 1536
+normalize = true
+chunk_max_bytes = 4096
+```
+
+- `REPOSITORY_STATE_EMBEDDING_API_KEY` supplies the API key and is never stored
+  in the config file or database.
+- `diag` reports the config path, whether it exists, load errors, and the
+  resolved embedding settings with the API key omitted.
 - There is no default endpoint, model, or dimension. All three must be
   configured before vector commands run.
 - With no provider or dimension configured, `index`, `reindex`, and `search`

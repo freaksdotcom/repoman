@@ -29,6 +29,8 @@ pub struct DiagReport {
     pub repository: RepositoryDiagnostics,
     /// Database path and file status.
     pub database: DatabaseDiagnostics,
+    /// Per-user config path, load status, and resolved embedding settings.
+    pub config: config::ConfigDiagnostics,
     /// Native store record and repository summary.
     pub store: Option<StoreDiagnostics>,
     /// Why store diagnostics are unavailable.
@@ -86,6 +88,7 @@ fn build_report(repo: Option<PathBuf>, db: Option<PathBuf>) -> anyhow::Result<Di
         .or_else(|| current_dir.clone())
         .unwrap_or_else(|| PathBuf::from("."));
     let repository = repository::diagnose_local_repository(&repo_start);
+    let config_diagnostics = config::diagnose();
     let database = match db {
         Some(path) => DatabaseDiagnostics::from_path(Some(path), None),
         None => match config::default_state_database_path() {
@@ -104,6 +107,8 @@ fn build_report(repo: Option<PathBuf>, db: Option<PathBuf>) -> anyhow::Result<Di
     let status = if repository.repository_key.is_some()
         && database.path.is_some()
         && (!database.exists || store.is_some())
+        && config_diagnostics.path_error.is_none()
+        && config_diagnostics.error.is_none()
     {
         "ok"
     } else {
@@ -117,6 +122,7 @@ fn build_report(repo: Option<PathBuf>, db: Option<PathBuf>) -> anyhow::Result<Di
         repo_start,
         repository,
         database,
+        config: config_diagnostics,
         store,
         store_error,
         environment: EnvironmentDiagnostics {
@@ -197,6 +203,35 @@ fn human_report(report: &DiagReport) -> String {
         "HOME: {}",
         display_path(report.environment.home.as_deref())
     );
+    let _ = writeln!(
+        output,
+        "config_path: {}",
+        display_path(report.config.path.as_deref())
+    );
+    let _ = writeln!(
+        output,
+        "config_path_error: {}",
+        report.config.path_error.as_deref().unwrap_or("<none>")
+    );
+    let _ = writeln!(output, "config_exists: {}", report.config.exists);
+    let _ = writeln!(
+        output,
+        "config_error: {}",
+        report.config.error.as_deref().unwrap_or("<none>")
+    );
+    if let Some(embedding) = &report.config.embedding {
+        let _ = writeln!(output, "embedding_endpoint: {}", embedding.endpoint);
+        let _ = writeln!(output, "embedding_model: {}", embedding.model);
+        let _ = writeln!(output, "embedding_dimension: {}", embedding.dimension.get());
+        let _ = writeln!(output, "embedding_normalize: {}", embedding.normalize);
+        let _ = writeln!(
+            output,
+            "embedding_chunk_max_bytes: {}",
+            embedding.chunk_max_bytes
+        );
+    } else {
+        let _ = writeln!(output, "embedding: <none>");
+    }
     let _ = writeln!(
         output,
         "repo_start: {}",
