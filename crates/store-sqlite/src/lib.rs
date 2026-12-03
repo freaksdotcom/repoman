@@ -6,9 +6,11 @@
 
 pub mod diagnostics;
 pub mod vector;
+pub mod vector_index;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Once;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -26,6 +28,7 @@ use repository_state_store::{
 };
 
 pub use vector::{EmbeddingChunkId, StoredEmbeddingChunk};
+pub use vector_index::{RawVectorHit, StoredVectorChunk, VectorMetadata};
 
 /// Errors from the native SQLite store.
 #[derive(Debug, Error)]
@@ -96,9 +99,24 @@ pub struct SqliteStore {
     connection: Connection,
 }
 
+static VEC_EXTENSION: Once = Once::new();
+
+fn register_vec_extension() {
+    VEC_EXTENSION.call_once(|| unsafe {
+        type VecInit = unsafe extern "C" fn(
+            *mut rusqlite::ffi::sqlite3,
+            *mut *mut i8,
+            *const rusqlite::ffi::sqlite3_api_routines,
+        ) -> i32;
+        let init: VecInit = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
+        rusqlite::ffi::sqlite3_auto_extension(Some(init));
+    });
+}
+
 impl SqliteStore {
     /// Opens or creates a store at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SqliteStoreError> {
+        register_vec_extension();
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
             #[cfg(unix)]
@@ -127,6 +145,7 @@ impl SqliteStore {
 
     /// Opens an in-memory store for tests.
     pub fn open_in_memory() -> Result<Self, SqliteStoreError> {
+        register_vec_extension();
         Self::from_connection(Connection::open_in_memory()?)
     }
 
@@ -1658,6 +1677,29 @@ CREATE TABLE IF NOT EXISTS link_snapshots (
     CHECK (blocked_by_domain IS NULL OR status = 'blocked')
 );
 
+CREATE TABLE IF NOT EXISTS vector_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS embedding_chunks (
+    rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+    repository_id INTEGER NOT NULL REFERENCES repositories(repository_id),
+    domain TEXT NOT NULL CHECK (domain IN ('todo', 'context', 'plan')),
+    record_id TEXT NOT NULL,
+    section_id TEXT NOT NULL DEFAULT '',
+    chunk_index INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    embedding_model TEXT NOT NULL,
+    vector_dim INTEGER NOT NULL,
+    normalize INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    vector_blob BLOB NOT NULL,
+    embedded_at TEXT NOT NULL,
+    UNIQUE (repository_id, domain, record_id, section_id, chunk_index)
+);
+
 CREATE VIEW IF NOT EXISTS current_todos AS
 SELECT s.* FROM todo_snapshots s
 WHERE s.revision = (
@@ -1702,6 +1744,8 @@ CREATE INDEX IF NOT EXISTS link_snapshots_source_idx
     ON link_snapshots(repository_id, source_domain, source_id, revision DESC);
 CREATE INDEX IF NOT EXISTS link_snapshots_target_idx
     ON link_snapshots(repository_id, target_domain, target_id, revision DESC);
+CREATE INDEX IF NOT EXISTS embedding_chunks_record_idx
+    ON embedding_chunks(repository_id, domain, record_id, record_revision);
 "#;
 
 #[cfg(test)]

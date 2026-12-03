@@ -150,6 +150,13 @@ pub fn load_config(path: &std::path::Path) -> Result<Config, ConfigError> {
     }
 }
 
+/// Loads the default config path and its configuration.
+pub fn load_default_config() -> Result<(PathBuf, Config), ConfigError> {
+    let path = default_config_path()?;
+    let config = load_config(&path)?;
+    Ok((path, config))
+}
+
 impl Config {
     /// Converts the configured embedding section into the store-facing type.
     pub fn embedding_config(&self) -> Result<Option<EmbeddingConfig>, ConfigError> {

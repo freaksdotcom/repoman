@@ -116,7 +116,7 @@ snapshots that have no legacy event.
 - Keep domain dependencies out of the SQLite crate and keep `rusqlite` out of
   the domain and store-contract crates.
 - Use `clap`, `rusqlite` with bundled SQLite, `serde`, `serde_json`, `sha2`,
-  `hex`, `chrono`, `thiserror`, `sqlite-vec`, and `ureq`.
+  `hex`, `chrono`, `thiserror`, `sqlite-vec`, and `reqwest`.
 - Add the design fields listed above.
 - Add a `README.md` with build and test commands.
 - Run `cargo test --workspace` from `~/src/repo_state_tools/`.
@@ -243,11 +243,12 @@ snapshots that have no legacy event.
 - Implement `index`, `reindex`, `search`, and `vector status`.
 - Keep embedding calls outside state write transactions. Recheck the record
   revision before committing an embedding and discard stale results.
-- Filter search to current revisions and exclude tombstones. Deduplicate results
-  by record and keep the best distance.
+- Return stale chunks with `stale: true` instead of excluding them. A chunk is
+  stale when its record revision is not current or the record was removed.
+  Deduplicate results by record and keep the best distance.
 - Require `reindex` when the embedding model or dimension changes.
 - Test extension registration, chunking, index idempotency, stale-revision
-  exclusion, tombstone exclusion, dimension mismatch, provider failure, and KNN
+  marking, tombstone marking, dimension mismatch, provider failure, and KNN
   ranking.
 
 ### Phase 11: Legacy importer
@@ -533,7 +534,7 @@ be idempotent. A failure leaves snapshots intact and reports pending chunks.
   response bounds.
 - History, prune, backup, restore, and WAL tests.
 - sqlite-vec tests with the fake embedder: chunking, index idempotency,
-  stale-revision exclusion, tombstone exclusion, dimension mismatch, model
+  stale-revision marking, tombstone marking, dimension mismatch, model
   change reindex, orphan vector detection, and KNN deduplication.
 - Provider failure tests proving indexing and search fail without changing
   state.

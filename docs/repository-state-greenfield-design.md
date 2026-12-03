@@ -72,7 +72,8 @@ this decision is revisited.
 - `sqlite-vec` supplies the vector table and KNN search. Embeddings are generated
   outside state write transactions and stored alongside a chunk mapping table.
 - The semantic index is derived data. Current snapshots remain the source of
-  truth, and stale embeddings are excluded from results.
+  truth. Stale embeddings are returned with `stale: true` until the next index
+  run replaces or removes them.
 - Repository identity uses an integer `repository_id`. A repository can change
   its text key when an origin appears without rewriting child rows.
 
@@ -354,16 +355,16 @@ CREATE INDEX embedding_chunks_record_idx
 
 The vector dimension is configured, not fixed at 384. The schema sketch uses 384
 as an example. `vector_meta` records `embedding_model`, `vector_dim`,
-`normalize`, `chunk_max_bytes`, and `index_generation`. `init` creates
-`vec_chunks` only when an embedding provider and dimension are configured. A
-later `index` or `reindex` fails with `state-embedding-unconfigured` when they
-are absent.
+`normalize`, `chunk_max_bytes`, and `index_generation`. The first `index` or
+`reindex` creates `vec_chunks` when an embedding provider and dimension are
+configured. Both commands fail with `state-embedding-unconfigured` when those
+settings are absent.
 
 `embedding_chunks.rowid` is the rowid used in `vec_chunks`. sqlite-vec does not
 support `INSERT OR REPLACE`, so replacing an embedding deletes the old vector
 row and inserts a new one. Vectors are little-endian `f32` blobs. They are
-L2-normalized before storage, and KNN uses L2 distance, which is equivalent to
-cosine similarity for unit vectors.
+L2-normalized before storage when `normalize` is enabled. KNN uses L2 distance,
+which is equivalent to cosine similarity for unit vectors.
 
 Nested collections are stored as JSON in the owning snapshot:
 
@@ -486,7 +487,7 @@ chunk_max_bytes = 4096
   `embedding_chunks`, then embeds missing or stale chunks.
 - If a record revision changes but a chunk's text hash is unchanged, update its
   `record_revision` without re-embedding. Removed chunks and tombstones delete
-  their mapping rows and vector rows.
+  their mapping rows and vector rows on the next index run.
 - Embedding calls run outside database write transactions. After embedding, the
   writer re-reads the record revision in the write transaction. If the revision
   changed, the new embedding is discarded and the chunk remains pending for the
@@ -498,9 +499,11 @@ chunk_max_bytes = 4096
 - `reindex` is a maintenance operation. Search may be unavailable while the
   vector tables are rebuilt.
 - `search --refresh` runs an incremental `index` before querying. Plain `search`
-  uses the existing index and reports the number of stale chunks.
-- Search joins `embedding_chunks` to the current views and excludes tombstones.
-  A chunk whose `record_revision` is not current is returned with `stale: true`.
+  uses the existing index and marks stale hits in its results. `vector status`
+  reports the number of stale chunks.
+- Search joins `embedding_chunks` to the current views. A chunk whose
+  `record_revision` is not current, or whose record has no current snapshot
+  because it was removed, is returned with `stale: true`.
 
 ### Search behavior
 
@@ -523,8 +526,8 @@ The KNN scan pre-filters by repository and domain. Freshness is checked after
 the scan by joining to the current views, because `record_revision` metadata is
 not updated on state edits. The query over-fetches
 `min(4096, max(N * 4, 64))` candidates, deduplicates by record keeping the best
-distance, and truncates to `N`. A high stale count can return fewer than `N`
-results.
+distance, and truncates to `N`. A scan that returns fewer than `N` unique
+record anchors returns fewer than `N` results.
 
 Results return the domain, record ID, section ID, revision, distance, title,
 a text snippet, and a `stale` flag. Stale chunks are returned flagged rather
@@ -536,17 +539,20 @@ through the normal domain commands before acting on it.
 
 ### sqlite-vec integration
 
-- Add the `sqlite-vec` crate and register `sqlite3_vec_init` once through
-  `sqlite3_auto_extension` before opening a connection.
-- `vec_chunks` is a `vec0` virtual table with one `float[N]` embedding column
-  plus `repository_id` (partition key), `domain`, and `record_id` metadata
-  columns.
-- `embedding_chunks.rowid` is the rowid stored in `vec_chunks`.
-- sqlite-vec does not support `INSERT OR REPLACE`. Replacing an embedding deletes
-  the existing vector row and inserts a new one.
+- The binary registers `sqlite3_vec_init` once through
+  `sqlite3_auto_extension` before opening store connections.
+- `vec_chunks` is a `vec0` table created with the configured dimension and
+  `repository_id` as a partition key. It stores `domain` and `record_id` as
+  auxiliary columns.
+- `embedding_chunks.rowid` is the rowid used in `vec_chunks`. The raw vector is
+  also retained in `embedding_chunks.vector_blob` for reuse when the text hash
+  is unchanged.
 - `vector_meta` records `embedding_model`, `vector_dim`, `normalize`,
-  `chunk_max_bytes`, and `index_generation`. A model or dimension change requires
-  `reindex`; a mismatch fails with `state-vector-model-mismatch`.
+  `chunk_max_bytes`, and `index_generation`.
+- A model or dimension change requires `reindex`. A dimension change requires
+  `reindex --all` because the `vec0` table shape is global.
+- `vector_meta` and `vec_chunks` are global across repositories.
+  `embedding_chunks` is partitioned by `repository_id`.
 
 ## Common Metadata
 
@@ -761,6 +767,10 @@ When the database exists, it also reports known repositories, current and stored
 record counts by type, current status counts, and the change-feed size. It does
 not create or modify the database.
 
+`index` and `reindex` report repository selection, chunk reuse and embedding
+counts, embedding batches, and storage writes on stderr. The final summary stays
+on stdout, so `--json` output remains valid while progress is visible.
+
 `todo` without an action acts like `list`. `list` emits summaries, while `read`
 and `show` emit full records. Default listing includes non-terminal todos,
 excludes scheduled blocked records until their review time, and sorts by
@@ -843,8 +853,9 @@ fails with `state-store-uninitialized` when the database is absent.
 - The binary creates the current schema directly with idempotent SQL.
 - Schema compatibility is not preserved during development. An incompatible
   local database must be deleted and recreated.
-- `init` and the first `index` ensure `vec_chunks` exists with the configured
-  dimension. A dimension or model change requires `reindex`.
+- The first `index` or `reindex` ensures `vec_chunks` exists with the configured
+  dimension. A dimension or model change requires `reindex`; a dimension change
+  requires `reindex --all`.
 
 ## Validation and Failure Behavior
 
@@ -934,7 +945,7 @@ Structured errors use a stable code and exit status 2. Examples include
 - Repository adoption tests when an origin appears after local state exists.
 - Backup and restore tests, including WAL state.
 - Vector tests with a deterministic fake embedder: chunking, index idempotency,
-  stale-revision exclusion, tombstone exclusion, dimension mismatch, model change
+  stale-revision marking, tombstone marking, dimension mismatch, model change
   reindex, orphan vector detection, and KNN result deduplication.
 - An extension-registration test proving sqlite-vec loads from the bundled
   binary on Linux and macOS.

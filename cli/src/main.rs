@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
-use repository_state::{bootstrap, context, diag, links, plan, repository_command, todo};
+use repository_state::{
+    bootstrap, context, diag, links, plan, repository_command, todo, vector_cli,
+};
 
 /// Repository-scoped state for agents and developers.
 #[derive(Debug, Parser)]
@@ -37,6 +39,14 @@ enum Command {
     Links(links::LinksArgs),
     /// Return bounded startup state for the selected repository and owner.
     Bootstrap(bootstrap::BootstrapArgs),
+    /// Update the semantic vector index incrementally.
+    Index(vector_cli::IndexArgs),
+    /// Rebuild the semantic vector index.
+    Reindex(vector_cli::ReindexArgs),
+    /// Search indexed records by semantic similarity.
+    Search(vector_cli::SearchArgs),
+    /// Inspect the semantic vector index.
+    Vector(vector_cli::VectorArgs),
     /// List or inspect context topics for the selected repository.
     Context(ContextArgs),
     /// List or inspect plans for the selected repository.
@@ -77,6 +87,16 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Repository(args) => repository_command::run(cli.db, cli.json, args.command),
         Command::Links(args) => links::run(cli.repo, cli.db, cli.json, cli.all_repos, args.command),
         Command::Bootstrap(args) => bootstrap::run(cli.repo, cli.db, cli.all_repos, args),
+        Command::Index(args) => {
+            vector_cli::run_index(cli.repo, cli.db, cli.all_repos, cli.json, args)
+        }
+        Command::Reindex(args) => {
+            vector_cli::run_reindex(cli.repo, cli.db, cli.all_repos, cli.json, args)
+        }
+        Command::Search(args) => {
+            vector_cli::run_search(cli.repo, cli.db, cli.all_repos, cli.json, args)
+        }
+        Command::Vector(args) => vector_cli::run_vector(cli.db, cli.json, args),
         Command::Context(args) => {
             context::run(cli.repo, cli.db, cli.json, cli.all_repos, args.command)
         }

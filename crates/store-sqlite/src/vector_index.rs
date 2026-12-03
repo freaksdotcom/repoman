@@ -1,0 +1,542 @@
+//! Vector index persistence and sqlite-vec KNN search.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
+use repository_state_domain::{LinkDomain, RepositoryKey, Revision};
+use repository_state_store::{EmbeddingModel, VectorDimension, VectorStatus};
+use rusqlite::{TransactionBehavior, params};
+
+use crate::{SqliteStore, SqliteStoreError, format_time, parse_time};
+
+const META_MODEL: &str = "embedding_model";
+const META_DIMENSION: &str = "vector_dim";
+const META_NORMALIZE: &str = "normalize";
+const META_CHUNK_MAX_BYTES: &str = "chunk_max_bytes";
+const META_GENERATION: &str = "index_generation";
+
+/// Vector index configuration recorded in `vector_meta`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VectorMetadata {
+    pub embedding_model: EmbeddingModel,
+    pub vector_dim: VectorDimension,
+    pub normalize: bool,
+    pub chunk_max_bytes: usize,
+    pub index_generation: u64,
+}
+
+/// One stored vector chunk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredVectorChunk {
+    pub domain: LinkDomain,
+    pub record_id: String,
+    pub section_id: String,
+    pub chunk_index: usize,
+    pub record_revision: Revision,
+    pub content_sha256: String,
+    pub embedding_model: EmbeddingModel,
+    pub vector: Vec<f32>,
+    pub text: String,
+    pub embedded_at: DateTime<Utc>,
+}
+
+/// One semantic-search candidate before result formatting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RawVectorHit {
+    pub domain: LinkDomain,
+    pub record_id: String,
+    pub section_id: Option<String>,
+    pub record_revision: Revision,
+    pub distance: f32,
+    pub text: String,
+    pub stale: bool,
+}
+
+impl SqliteStore {
+    /// Returns the recorded vector metadata, if the index has been initialized.
+    pub fn vector_metadata(&self) -> Result<Option<VectorMetadata>, SqliteStoreError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT key, value FROM vector_meta")?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let values = rows.into_iter().collect::<HashMap<_, _>>();
+        let get = |key: &str| {
+            values
+                .get(key)
+                .ok_or_else(|| SqliteStoreError::Invalid(format!("vector_meta missing {key}")))
+        };
+        let model = EmbeddingModel::new(get(META_MODEL)?.clone());
+        let dimension = get(META_DIMENSION)?
+            .parse::<usize>()
+            .ok()
+            .and_then(VectorDimension::new)
+            .ok_or_else(|| SqliteStoreError::Invalid("invalid vector_dim".to_owned()))?;
+        let normalize = get(META_NORMALIZE)? == "true";
+        let chunk_max_bytes = get(META_CHUNK_MAX_BYTES)?
+            .parse()
+            .map_err(|_| SqliteStoreError::Invalid("invalid chunk_max_bytes".to_owned()))?;
+        let index_generation = get(META_GENERATION)?
+            .parse()
+            .map_err(|_| SqliteStoreError::Invalid("invalid index_generation".to_owned()))?;
+        Ok(Some(VectorMetadata {
+            embedding_model: model,
+            vector_dim: dimension,
+            normalize,
+            chunk_max_bytes,
+            index_generation,
+        }))
+    }
+
+    /// Returns index counts and metadata for diagnostics.
+    pub fn vector_status(&self) -> Result<VectorStatus, SqliteStoreError> {
+        let metadata = self.vector_metadata()?;
+        let chunks = count(&self.connection, "SELECT COUNT(*) FROM embedding_chunks")?;
+        let missing_vectors = if self.vec_table_exists()? {
+            count(
+                &self.connection,
+                "SELECT COUNT(*) FROM embedding_chunks e WHERE NOT EXISTS (SELECT 1 FROM vec_chunks v WHERE v.rowid = e.rowid)",
+            )?
+        } else {
+            chunks
+        };
+        let stale_chunks = count(
+            &self.connection,
+            r#"
+SELECT COUNT(*) FROM embedding_chunks e
+WHERE
+  (e.domain = 'todo' AND NOT EXISTS (
+      SELECT 1 FROM current_todos t
+      WHERE t.repository_id = e.repository_id AND t.todo_id = e.record_id
+        AND t.revision = e.record_revision))
+  OR (e.domain = 'context' AND NOT EXISTS (
+      SELECT 1 FROM current_context_topics t
+      WHERE t.repository_id = e.repository_id AND t.topic_id = e.record_id
+        AND t.revision = e.record_revision))
+  OR (e.domain = 'plan' AND NOT EXISTS (
+      SELECT 1 FROM current_plans t
+      WHERE t.repository_id = e.repository_id AND t.plan_id = e.record_id
+        AND t.revision = e.record_revision))
+"#,
+        )?;
+        Ok(VectorStatus {
+            configured: metadata.is_some(),
+            embedding_model: metadata.as_ref().map(|meta| meta.embedding_model.clone()),
+            vector_dim: metadata.as_ref().map(|meta| meta.vector_dim),
+            normalize: metadata.as_ref().map(|meta| meta.normalize),
+            chunk_max_bytes: metadata.as_ref().map(|meta| meta.chunk_max_bytes),
+            index_generation: metadata.as_ref().map_or(0, |meta| meta.index_generation),
+            chunks,
+            stale_chunks,
+            missing_vectors,
+        })
+    }
+
+    /// Creates the `vec0` table when it does not exist.
+    pub fn ensure_vector_table(&self, dimension: usize) -> Result<(), SqliteStoreError> {
+        if !self.vec_table_exists()? {
+            self.create_vector_table(dimension)?;
+        }
+        Ok(())
+    }
+
+    /// Drops and recreates the `vec0` table with a new dimension.
+    pub fn recreate_vector_table(&self, dimension: usize) -> Result<(), SqliteStoreError> {
+        self.connection
+            .execute("DROP TABLE IF EXISTS vec_chunks", [])?;
+        self.create_vector_table(dimension)
+    }
+
+    fn create_vector_table(&self, dimension: usize) -> Result<(), SqliteStoreError> {
+        if dimension == 0 {
+            return Err(SqliteStoreError::Invalid(
+                "vector dimension must be greater than zero".to_owned(),
+            ));
+        }
+        let sql = format!(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
+                embedding float[{dimension}],
+                repository_id INTEGER partition key,
+                domain TEXT,
+                record_id TEXT
+             )"
+        );
+        self.connection.execute_batch(&sql)?;
+        Ok(())
+    }
+
+    fn vec_table_exists(&self) -> Result<bool, SqliteStoreError> {
+        let count: i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'vec_chunks'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// Returns all vector chunks for one repository.
+    pub fn vector_chunks(
+        &self,
+        repository: &RepositoryKey,
+    ) -> Result<Vec<StoredVectorChunk>, SqliteStoreError> {
+        let Some(repository_id) = self.repository_id(repository)? else {
+            return Ok(Vec::new());
+        };
+        let mut statement = self.connection.prepare(
+            "SELECT domain, record_id, section_id, chunk_index, record_revision, content_sha256, embedding_model, text, vector_blob, embedded_at FROM embedding_chunks WHERE repository_id = ?1",
+        )?;
+        let rows = statement
+            .query_map(params![repository_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Vec<u8>>(8)?,
+                    row.get::<_, String>(9)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(
+                |(
+                    domain,
+                    record_id,
+                    section_id,
+                    chunk_index,
+                    revision,
+                    content_sha256,
+                    embedding_model,
+                    text,
+                    vector_blob,
+                    embedded_at,
+                )| {
+                    let domain = LinkDomain::from_text(&domain).ok_or_else(|| {
+                        SqliteStoreError::Invalid(format!("invalid vector domain {domain:?}"))
+                    })?;
+                    let record_revision = Revision::new(u32::try_from(revision).map_err(|_| {
+                        SqliteStoreError::Invalid("invalid vector revision".to_owned())
+                    })?)
+                    .ok_or_else(|| {
+                        SqliteStoreError::Invalid("invalid vector revision".to_owned())
+                    })?;
+                    Ok(StoredVectorChunk {
+                        domain,
+                        record_id,
+                        section_id,
+                        chunk_index: usize::try_from(chunk_index).map_err(|_| {
+                            SqliteStoreError::Invalid("invalid chunk index".to_owned())
+                        })?,
+                        record_revision,
+                        content_sha256,
+                        embedding_model: EmbeddingModel::new(embedding_model),
+                        vector: decode_vector(&vector_blob)?,
+                        text,
+                        embedded_at: parse_time(&embedded_at)?,
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// Replaces one repository's vectors and records the active vector metadata.
+    pub fn replace_vectors(
+        &mut self,
+        repository: &RepositoryKey,
+        metadata: &VectorMetadata,
+        chunks: &[StoredVectorChunk],
+    ) -> Result<(), SqliteStoreError> {
+        self.ensure_vector_table(metadata.vector_dim.get())?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let repository_id = Self::ensure_repository(&transaction, repository)?;
+        transaction.execute(
+            "DELETE FROM vec_chunks WHERE repository_id = ?1",
+            params![repository_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM embedding_chunks WHERE repository_id = ?1",
+            params![repository_id],
+        )?;
+        {
+            let mut embedding_statement = transaction.prepare(
+                "INSERT INTO embedding_chunks (
+                    repository_id, domain, record_id, section_id, chunk_index,
+                    record_revision, content_sha256, embedding_model, vector_dim,
+                    normalize, text, vector_blob, embedded_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            )?;
+            let mut vector_statement = transaction.prepare(
+                "INSERT INTO vec_chunks (rowid, embedding, repository_id, domain, record_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for chunk in chunks {
+                embedding_statement.execute(params![
+                    repository_id,
+                    chunk.domain.as_str(),
+                    chunk.record_id,
+                    chunk.section_id,
+                    chunk.chunk_index as i64,
+                    chunk.record_revision.get() as i64,
+                    chunk.content_sha256,
+                    chunk.embedding_model.as_str(),
+                    metadata.vector_dim.get() as i64,
+                    metadata.normalize,
+                    chunk.text,
+                    encode_vector(&chunk.vector),
+                    format_time(chunk.embedded_at),
+                ])?;
+                vector_statement.execute(params![
+                    transaction.last_insert_rowid(),
+                    serde_json::to_string(&chunk.vector)?,
+                    repository_id,
+                    chunk.domain.as_str(),
+                    chunk.record_id,
+                ])?;
+            }
+        }
+        transaction.execute(
+            "INSERT INTO vector_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![META_MODEL, metadata.embedding_model.as_str()],
+        )?;
+        transaction.execute(
+            "INSERT INTO vector_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![META_DIMENSION, metadata.vector_dim.get().to_string()],
+        )?;
+        transaction.execute(
+            "INSERT INTO vector_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![
+                META_NORMALIZE,
+                if metadata.normalize { "true" } else { "false" }
+            ],
+        )?;
+        transaction.execute(
+            "INSERT INTO vector_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![META_CHUNK_MAX_BYTES, metadata.chunk_max_bytes.to_string()],
+        )?;
+        transaction.execute(
+            "INSERT INTO vector_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![META_GENERATION, metadata.index_generation.to_string()],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Searches stored vectors with sqlite-vec L2 distance and deduplicates by
+    /// chunk anchor.
+    pub fn search_vectors(
+        &self,
+        repository: &RepositoryKey,
+        query: &[f32],
+        limit: usize,
+        domain: Option<LinkDomain>,
+    ) -> Result<Vec<RawVectorHit>, SqliteStoreError> {
+        if limit == 0 || query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(repository_id) = self.repository_id(repository)? else {
+            return Ok(Vec::new());
+        };
+        if !self.vec_table_exists()? {
+            return Ok(Vec::new());
+        }
+        let k = limit.saturating_mul(4).clamp(64, 4096);
+        let mut sql = String::from(
+            "SELECT e.domain, e.record_id, e.section_id, e.record_revision, e.text, v.distance,
+                CASE
+                  WHEN e.domain = 'todo' THEN EXISTS (
+                    SELECT 1 FROM current_todos t WHERE t.repository_id = e.repository_id
+                      AND t.todo_id = e.record_id AND t.revision = e.record_revision)
+                  WHEN e.domain = 'context' THEN EXISTS (
+                    SELECT 1 FROM current_context_topics t WHERE t.repository_id = e.repository_id
+                      AND t.topic_id = e.record_id AND t.revision = e.record_revision)
+                  WHEN e.domain = 'plan' THEN EXISTS (
+                    SELECT 1 FROM current_plans t WHERE t.repository_id = e.repository_id
+                      AND t.plan_id = e.record_id AND t.revision = e.record_revision)
+                  ELSE 0
+                END
+             FROM (
+                 SELECT rowid, distance FROM vec_chunks
+                 WHERE embedding MATCH ?1 AND k = ?2 AND repository_id = ?3",
+        );
+        if domain.is_some() {
+            sql.push_str(" AND domain = ?4");
+        }
+        sql.push_str(") v JOIN embedding_chunks e ON e.rowid = v.rowid ORDER BY v.distance");
+        let mut statement = self.connection.prepare(&sql)?;
+        let map_row = |row: &rusqlite::Row<'_>| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, f64>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        };
+        let query_json = serde_json::to_string(query)?;
+        let rows = if let Some(domain) = domain {
+            statement
+                .query_map(
+                    params![query_json, k as i64, repository_id, domain.as_str()],
+                    map_row,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        } else {
+            statement
+                .query_map(params![query_json, k as i64, repository_id], map_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut best: HashMap<(String, String, String), RawVectorHit> = HashMap::new();
+        for (domain, record_id, section_id, revision, text, distance, current) in rows {
+            let domain = LinkDomain::from_text(&domain).ok_or_else(|| {
+                SqliteStoreError::Invalid(format!("invalid vector domain {domain:?}"))
+            })?;
+            let record_revision =
+                Revision::new(u32::try_from(revision).map_err(|_| {
+                    SqliteStoreError::Invalid("invalid vector revision".to_owned())
+                })?)
+                .ok_or_else(|| SqliteStoreError::Invalid("invalid vector revision".to_owned()))?;
+            let distance = distance as f32;
+            let key = (
+                domain.as_str().to_owned(),
+                record_id.clone(),
+                section_id.clone(),
+            );
+            let hit = RawVectorHit {
+                domain,
+                record_id,
+                section_id: (!section_id.is_empty()).then_some(section_id),
+                record_revision,
+                distance,
+                text,
+                stale: current == 0,
+            };
+            match best.get(&key) {
+                Some(existing) if existing.distance <= hit.distance => {}
+                _ => {
+                    best.insert(key, hit);
+                }
+            }
+        }
+        let mut hits = best.into_values().collect::<Vec<_>>();
+        hits.sort_by(|left, right| left.distance.total_cmp(&right.distance));
+        hits.truncate(limit);
+        Ok(hits)
+    }
+}
+
+fn count(connection: &rusqlite::Connection, sql: &str) -> Result<usize, SqliteStoreError> {
+    let value: i64 = connection.query_row(sql, [], |row| row.get(0))?;
+    Ok(usize::try_from(value).unwrap_or(0))
+}
+
+fn encode_vector(vector: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(vector.len() * 4);
+    for value in vector {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn decode_vector(bytes: &[u8]) -> Result<Vec<f32>, SqliteStoreError> {
+    if !bytes.len().is_multiple_of(4) {
+        return Err(SqliteStoreError::Invalid(
+            "vector blob length is not a multiple of 4".to_owned(),
+        ));
+    }
+    Ok(bytes
+        .chunks_exact(4)
+        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use repository_state_domain::{RepositoryKey, Todo, TodoId};
+    use repository_state_store::{RecordStore, VectorDimension};
+
+    #[test]
+    fn vectors_round_trip_as_little_endian() {
+        let values = vec![1.0_f32, -2.5, 3.25];
+        assert_eq!(decode_vector(&encode_vector(&values)).unwrap(), values);
+    }
+
+    #[test]
+    fn vector_chunks_round_trip_and_report_stale_records() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let todo = Todo::new(TodoId::new("t1"), "Title", Utc::now());
+        store.save_todo(&repository, todo, None).unwrap();
+        let metadata = VectorMetadata {
+            embedding_model: EmbeddingModel::new("test"),
+            vector_dim: VectorDimension::new(2).unwrap(),
+            normalize: true,
+            chunk_max_bytes: 4096,
+            index_generation: 1,
+        };
+        let chunk = StoredVectorChunk {
+            domain: LinkDomain::Todo,
+            record_id: "t1".to_owned(),
+            section_id: String::new(),
+            chunk_index: 0,
+            record_revision: Revision::FIRST,
+            content_sha256: "hash".to_owned(),
+            embedding_model: EmbeddingModel::new("test"),
+            vector: vec![1.0, 0.0],
+            text: "Title".to_owned(),
+            embedded_at: Utc::now(),
+        };
+        store
+            .replace_vectors(&repository, &metadata, &[chunk])
+            .unwrap();
+        let status = store.vector_status().unwrap();
+        assert!(status.configured);
+        assert_eq!(status.chunks, 1);
+        assert_eq!(status.stale_chunks, 0);
+        assert_eq!(status.missing_vectors, 0);
+        assert_eq!(store.vector_chunks(&repository).unwrap().len(), 1);
+        let hits = store
+            .search_vectors(&repository, &[1.0, 0.0], 5, None)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(!hits[0].stale);
+        assert!(hits[0].distance < 1e-6);
+
+        let mut todo = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .unwrap();
+        todo.set_title("Updated");
+        todo.touch(Utc::now());
+        store
+            .save_todo(&repository, todo, Some(Revision::FIRST))
+            .unwrap();
+        assert_eq!(store.vector_status().unwrap().stale_chunks, 1);
+        assert!(
+            store
+                .search_vectors(&repository, &[1.0, 0.0], 5, None)
+                .unwrap()[0]
+                .stale
+        );
+    }
+}
