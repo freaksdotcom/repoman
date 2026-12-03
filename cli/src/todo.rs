@@ -7,7 +7,8 @@ use anyhow::{Context, anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use repository_state_domain::{
-    BlockReason, RecordInfo, RecordTags, RepositoryKey, Status, Tags, TerminalReason, Todo, TodoId,
+    BlockReason, BlockedState, RecordInfo, RecordTags, RepositoryKey, Status, Tags, TerminalReason,
+    Todo, TodoId,
 };
 use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
@@ -31,10 +32,10 @@ pub enum TodoCommand {
     Add(AddArgs),
     /// Edit a task.
     Edit(EditArgs),
-    /// Claim a task. Not implemented yet.
-    Claim(StubArgs),
-    /// Block a task. Not implemented yet.
-    Block(StubArgs),
+    /// Claim a task and assign its owner.
+    Claim(ClaimArgs),
+    /// Block a task with a reason.
+    Block(BlockArgs),
     /// Schedule a task as waiting. Not implemented yet.
     #[command(alias = "wait")]
     Waiting(StubArgs),
@@ -142,6 +143,25 @@ pub struct EditArgs {
     pub status: Option<String>,
 }
 
+/// Arguments for `todo claim`.
+#[derive(Debug, Args)]
+pub struct ClaimArgs {
+    /// Exact task ID.
+    pub task_id: String,
+    /// Owner claiming the task.
+    pub owner: String,
+}
+
+/// Arguments for `todo block`.
+#[derive(Debug, Args)]
+pub struct BlockArgs {
+    /// Exact task ID.
+    pub task_id: String,
+    /// Reason the task is blocked.
+    #[arg(long)]
+    pub reason: String,
+}
+
 enum OutputMode {
     Summary,
     Full,
@@ -172,8 +192,8 @@ pub fn run(
             run_add(repo, db, json, args)
         }
         TodoCommand::Edit(args) => run_edit(repo, db, json, args),
-        TodoCommand::Claim(_) => stub("claim"),
-        TodoCommand::Block(_) => stub("block"),
+        TodoCommand::Claim(args) => run_claim(repo, db, json, args),
+        TodoCommand::Block(args) => run_block(repo, db, json, args),
         TodoCommand::Waiting(_) => stub("waiting"),
         TodoCommand::Deferred(_) => stub("deferred"),
         TodoCommand::Resume(_) => stub("resume"),
@@ -268,6 +288,40 @@ fn run_edit(
     Ok(())
 }
 
+fn run_claim(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: ClaimArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let todo = claim_todo(&mut store, &repository_key, args)?;
+    if json {
+        write_stdout(&serde_json::to_string_pretty(&todo_record(&todo, None))?)?;
+    } else {
+        write_stdout(&format!("claimed {}  {}\n", todo.id(), todo.title()))?;
+    }
+    Ok(())
+}
+
+fn run_block(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: BlockArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let todo = block_todo(&mut store, &repository_key, args)?;
+    if json {
+        write_stdout(&serde_json::to_string_pretty(&todo_record(&todo, None))?)?;
+    } else {
+        write_stdout(&format!("blocked {}  {}\n", todo.id(), todo.title()))?;
+    }
+    Ok(())
+}
+
 fn edit_todo(
     store: &mut SqliteStore,
     repository: &RepositoryKey,
@@ -283,11 +337,7 @@ fn edit_todo(
     {
         bail!("edit requires at least one changed field");
     }
-    let current = store
-        .todo(repository, &TodoId::new(&args.task_id))?
-        .filter(|todo| !todo.status().is_removed())
-        .ok_or_else(|| anyhow!("task not found: {}", args.task_id))?;
-    let revision = current.meta().revision();
+    let current = load_mutable_todo(store, repository, &args.task_id)?;
     let mut todo = current.clone();
 
     if let Some(title) = args.title.as_deref() {
@@ -339,9 +389,74 @@ fn edit_todo(
         todo.set_status(next);
     }
 
-    if todo == current {
-        bail!("task is unchanged: {}", args.task_id);
+    save_todo_change(store, repository, &current, todo)
+}
+
+fn claim_todo(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: ClaimArgs,
+) -> anyhow::Result<Todo> {
+    let current = load_mutable_todo(store, repository, &args.task_id)?;
+    if current.status().is_terminal() {
+        bail!("use todo reopen before claiming a terminal task");
     }
+    let owner = args.owner.trim();
+    if owner.is_empty() {
+        bail!("owner must be a non-empty string");
+    }
+    let mut todo = current.clone();
+    todo.set_owner(Some(owner.to_owned()));
+    if todo.meta().started_at().is_none() {
+        todo.set_started_at(Some(Utc::now()));
+    }
+    todo.set_status(Status::Active);
+    save_todo_change(store, repository, &current, todo)
+}
+
+fn block_todo(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: BlockArgs,
+) -> anyhow::Result<Todo> {
+    let current = load_mutable_todo(store, repository, &args.task_id)?;
+    if current.status().is_terminal() {
+        bail!("use todo reopen before blocking a terminal task");
+    }
+    let reason = args.reason.trim();
+    if reason.is_empty() {
+        bail!("reason must be a non-empty string");
+    }
+    let mut todo = current.clone();
+    todo.set_status(Status::Blocked(BlockedState {
+        reason: Some(BlockReason::Text(reason.to_owned())),
+        review_after: None,
+    }));
+    save_todo_change(store, repository, &current, todo)
+}
+
+fn load_mutable_todo(
+    store: &SqliteStore,
+    repository: &RepositoryKey,
+    task_id: &str,
+) -> anyhow::Result<Todo> {
+    store
+        .todo(repository, &TodoId::new(task_id))?
+        .filter(|todo| !todo.status().is_removed())
+        .ok_or_else(|| anyhow!("task not found: {task_id}"))
+}
+
+fn save_todo_change(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    current: &Todo,
+    todo: Todo,
+) -> anyhow::Result<Todo> {
+    if &todo == current {
+        bail!("task is unchanged: {}", current.id());
+    }
+    let revision = current.meta().revision();
+    let mut todo = todo;
     todo.touch(Utc::now());
     Ok(store.save_todo(repository, todo, Some(revision))?)
 }
@@ -815,6 +930,20 @@ mod tests {
         }
     }
 
+    fn claim_args(task_id: &str, owner: &str) -> ClaimArgs {
+        ClaimArgs {
+            task_id: task_id.to_owned(),
+            owner: owner.to_owned(),
+        }
+    }
+
+    fn block_args(task_id: &str, reason: &str) -> BlockArgs {
+        BlockArgs {
+            task_id: task_id.to_owned(),
+            reason: reason.to_owned(),
+        }
+    }
+
     #[test]
     fn default_filter_keeps_non_terminal_and_hides_future_scheduled() {
         let pending = todo("pending", Status::Open, 10);
@@ -1066,5 +1195,69 @@ mod tests {
         let mut args = edit_args("t1");
         args.status = Some("open".to_owned());
         assert!(edit_todo(&mut store, &repository, args).is_err());
+    }
+
+    #[test]
+    fn claim_assigns_owner_and_starts_the_task() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        create_todo(
+            &mut store,
+            &repository,
+            AddArgs {
+                title: "Task".to_owned(),
+                id: Some("t1".to_owned()),
+                description: String::new(),
+                owner: None,
+                tags: Vec::new(),
+                order: None,
+            },
+        )
+        .unwrap();
+
+        let claimed = claim_todo(&mut store, &repository, claim_args("t1", " alice ")).unwrap();
+        assert_eq!(claimed.owner(), Some("alice"));
+        assert_eq!(claimed.status(), &Status::Active);
+        assert!(claimed.meta().started_at().is_some());
+        assert!(claim_todo(&mut store, &repository, claim_args("t1", "alice")).is_err());
+    }
+
+    #[test]
+    fn block_sets_reason_and_clears_review_after() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let mut todo = Todo::new(TodoId::new("t1"), "Task", at(0));
+        todo.set_status(Status::Blocked(BlockedState {
+            reason: None,
+            review_after: Some(at(100)),
+        }));
+        store.save_todo(&repository, todo, None).unwrap();
+
+        let blocked = block_todo(
+            &mut store,
+            &repository,
+            block_args("t1", " waiting on upstream "),
+        )
+        .unwrap();
+        assert_eq!(
+            blocked.status(),
+            &Status::Blocked(BlockedState {
+                reason: Some(BlockReason::Text("waiting on upstream".to_owned())),
+                review_after: None,
+            })
+        );
+    }
+
+    #[test]
+    fn claim_and_block_reject_terminal_tasks() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let mut completed = Todo::new(TodoId::new("t1"), "Done", at(0));
+        completed.mark_completed(at(1));
+        completed.set_verification(Some("verified".to_owned()));
+        store.save_todo(&repository, completed, None).unwrap();
+
+        assert!(claim_todo(&mut store, &repository, claim_args("t1", "alice")).is_err());
+        assert!(block_todo(&mut store, &repository, block_args("t1", "reason")).is_err());
     }
 }
