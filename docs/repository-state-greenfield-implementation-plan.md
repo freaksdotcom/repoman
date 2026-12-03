@@ -175,7 +175,7 @@ snapshots that have no legacy event.
 
 ### Phase 5: Context domain
 
-- Implement read, list, put, remove, restore, history, and migrate.
+- Implement read, list, put, remove, restore, and history.
 - Store the ordered section tree directly; the runtime type never parses a
   Markdown field to recover structure.
 - Map legacy `current` to `active` and legacy `removed` to terminal reason

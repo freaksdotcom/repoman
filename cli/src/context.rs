@@ -37,9 +37,6 @@ pub enum ContextCommand {
     Put(StubArgs),
     /// Remove a context topic. Not implemented yet.
     Remove(StubArgs),
-    /// Migrate repository Markdown context files. Not implemented yet.
-    #[command(name = "migrate-markdown")]
-    MigrateMarkdown(StubArgs),
 }
 
 /// Arguments for `context list`.
@@ -123,7 +120,6 @@ pub fn run(
         ContextCommand::Inspect(args) => run_inspect(repo, db, all_repos, args),
         ContextCommand::Put(_) => stub("put"),
         ContextCommand::Remove(_) => stub("remove"),
-        ContextCommand::MigrateMarkdown(_) => stub("migrate-markdown"),
     }
 }
 
