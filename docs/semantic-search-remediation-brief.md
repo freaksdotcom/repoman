@@ -1,8 +1,10 @@
 # Semantic Search Remediation Brief
 
 Last updated: 2026-12-02
-Target: `main` at `160d8d3`
-Status: R1 implemented on 2026-12-02. R2 through R7 remain pending.
+Reviewed target: `main` at `160d8d3`
+Status: R1 implemented and committed as `a03de59` on 2026-12-02. R2 through R6
+and R8 remain pending. R7 is partially fixed because R1 replaced the index
+remediation messages.
 
 ## Purpose
 
@@ -14,9 +16,9 @@ Review evidence: `cargo fmt --check`, `cargo clippy --workspace --all-targets --
 and `cargo test --workspace` pass with 203 tests. The passing suite does not
 cover the failure modes listed here.
 
-## Decisions Required
+## Decisions
 
-Resolve these before implementation. Each decision changes the shape of the fix.
+All three decisions are resolved.
 
 1. **Embedding identity scope.** The vector table and `vector_meta` are global,
    but search does not validate them and a repository-local rebuild can update
@@ -25,16 +27,22 @@ Resolve these before implementation. Each decision changes the shape of the fix.
    repository, and fail search with `state-vector-model-mismatch` when the
    configured query settings differ from `vector_meta`. Per-repository identity
    would require metadata and search filtering per repository.
+   Resolved: keep identity global. Implemented in `a03de59`.
 2. **Result identity.** The design deduplicates per record. The code deduplicates
    by `(domain, record_id, section_id)` in
    `crates/store-sqlite/src/vector_index.rs`. Recommendation: confirm whether a
    section anchor is a distinct result. If not, change the key to record identity
    and update the design text.
+   Resolved: deduplicate per record. A subsection match returns the top-level
+   record, not the subsection as a separate result.
 3. **Reindex failure semantics.** A failed `reindex --all-repos` must leave the
    previous searchable index intact. Recommendation: finish all provider work
    before touching the current vector rows, then swap the new rows in one
    transaction. Staging tables are acceptable if the row volume makes an
    in-memory collection unwise.
+   Resolved: build every repository's chunks and vectors in memory, then replace
+   the live vector state in one transaction. Accept the memory and write-lock
+   cost for the expected local index scale.
 
 ## Required Changes
 
@@ -43,15 +51,16 @@ Resolve these before implementation. Each decision changes the shape of the fix.
 Priority: high. Files: `crates/store-sqlite/src/index.rs`,
 `crates/store-sqlite/src/vector_index.rs`, `cli/src/vector_cli.rs`.
 
-Status: implemented. The store exposes `validate_query_embedding_config`, maps
-configuration drift to `state-vector-model-mismatch`, and maps missing index
-state to `state-vector-unavailable`.
+Status: implemented in `a03de59`. The store exposes
+`validate_query_embedding_config`, maps configuration drift to
+`state-vector-model-mismatch`, and maps missing index state to
+`state-vector-unavailable`.
 
-Current behavior: `reindex --repo X` checks only the vector dimension before
-rebuilding one repository, then writes model, normalization, and dimension to
-global `vector_meta`. Search embeds the query with the current config without
-reading that metadata. After a setting change, search can compare query vectors
-from one model against stored vectors from another.
+Original behavior: `reindex --repo X` checked only the vector dimension before
+rebuilding one repository, then wrote model, normalization, and dimension to
+global `vector_meta`. Search embedded the query with the current config without
+reading that metadata. After a setting change, search could compare query
+vectors from one model against stored vectors from another.
 
 Required behavior:
 
@@ -122,8 +131,11 @@ work starts. If embedding fails on a later repository, earlier repositories may
 be rebuilt, later repositories have no vectors, and the previous index is gone.
 
 Required behavior: no destructive change to the live vector table or metadata
-until every provider call succeeds. On failure, the previous index must remain
-searchable. On success, swap the complete new index atomically.
+until every provider call succeeds. Collect all selected repositories' chunks
+and vectors in memory first. Then, in one transaction, recreate `vec_chunks`,
+replace every `embedding_chunks` row, and update `vector_meta`. Commit only
+after every insert succeeds. A provider failure leaves the previous index
+unchanged, and a transaction failure rolls back to it.
 
 Acceptance: an embedder that fails on the second repository leaves the prior
 search results unchanged. A later successful reindex replaces them.
@@ -161,14 +173,35 @@ of producing a partially reordered result.
 Priority: low. Files: `crates/store-sqlite/src/index.rs`,
 `cli/src/vector_cli.rs`.
 
-Current behavior: user-facing messages recommend `reindex --all`, but the CLI
-accepts only the global `--all-repos` flag.
+Remaining behavior: the `--repo` conflict message in `cli/src/vector_cli.rs`
+still says `--all`. R1 replaced the index messages.
 
 Required behavior: every remediation message points to
 `repository-state --all-repos reindex`, and the `--repo` conflict message uses
 `--all-repos`.
 
 Acceptance: `rg` finds no user-facing `reindex --all` or `--all cannot` text.
+
+### R8. Return one result per record
+
+Priority: medium. Files: `crates/store-sqlite/src/vector_index.rs`,
+`cli/src/vector_cli.rs`.
+
+Current behavior: hits deduplicate by `(domain, record_id, section_id)`, so a
+record and its matching subsections can appear as separate results.
+
+Required behavior:
+
+- Deduplicate by `(domain, record_id)` and keep the lowest-distance chunk for
+  each record.
+- Return the top-level record. A subsection match must not surface as a separate
+  result or expose a section anchor as the hit identity.
+- Keep the top-level record title and use the best matching chunk for distance
+  and snippet. `--include-text` returns the matching subsection text.
+
+Acceptance: a query matching two sections of one context topic returns one hit
+with the topic title and the lowest matching distance. A query matching only a
+subsection returns the topic, not the section.
 
 ## Validation
 
@@ -184,17 +217,21 @@ Add or update regression tests for each defect:
 
 | Test | Production defect it catches |
 | --- | --- |
-| `query_validation_rejects_a_different_vector_space` | Query embeddings from a different model than the stored index |
+| `incremental_index_rejects_any_configuration_change` | Index-shape change bypassing a full rebuild |
 | `local_rebuild_requires_all_repositories_after_config_change` | Mixed-model index after a one-repository rebuild |
+| `query_validation_rejects_a_different_vector_space` | Query embeddings from a different model than the stored index |
+| `query_validation_requires_an_initialized_index` | Search against an index that has never been built |
+| `query_validation_requires_the_vector_table` | Search when vector metadata exists but the vector table does not |
 | `terminal_transition_after_index_is_excluded` | Terminal record leaking through the default filter |
 | `removed_record_after_index_is_excluded` | Removed record leaking through the default filter |
 | `changed_revision_is_skipped_during_write` | Embedding written for a revision changed during provider latency |
 | `failed_all_repo_reindex_preserves_previous_index` | Destructive reindex failure leaving no usable index |
 | `duplicate_embedding_indexes_are_rejected` | Empty vector accepted from malformed provider output |
 | `partial_reranker_scores_are_rejected` | Ranking change from incomplete reranker output |
+| `subsection_matches_return_one_record` | Duplicate hits for one record and subsection-first results |
 
-Each test must fail against the current code before the fix. Do not add tests
-that only assert a success path already covered by the suite.
+Each new test must fail against the unfixed code before the fix. Do not add
+tests that only assert a success path already covered by the suite.
 
 ## Out Of Scope
 
@@ -215,13 +252,15 @@ that only assert a success path already covered by the suite.
 
 1. Resolve the three decisions and update the design document if behavior
    changes.
-2. Land R1 with its mismatch test. It defines the configuration contract the
-   rest of the batch depends on.
+2. Done in `a03de59`: R1 and its mismatch tests define the configuration
+   contract the rest of the batch depends on.
 3. Land R2 and R3 together, since both change how current revisions drive search
    and writes.
-4. Land R4 with the failure-path test.
+4. Land R4 using the in-memory build and single-transaction replacement, with
+   the failure-path test.
 5. Land R5 through R7 as one small boundary-hardening change.
-6. Run the full validation block and reread the complete diff for unrelated
+6. Land R8 with the best matching chunk supplying `--include-text`.
+7. Run the full validation block and reread the complete diff for unrelated
    edits.
 
 ## Documentation
