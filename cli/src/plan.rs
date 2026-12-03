@@ -7,7 +7,7 @@ use anyhow::{anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use repository_state_domain::{
-    Link, Plan, PlanId, RecordInfo, RecordRef, RecordTags, RepositoryKey, Status, TerminalReason,
+    Link, Plan, PlanId, RecordInfo, RecordRef, RecordTags, RepositoryKey, Status,
 };
 use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
@@ -16,8 +16,7 @@ use serde::Serialize;
 use crate::output::write_stdout;
 use crate::store::{open_existing, resolve_repository_key};
 
-const STATUS_VALUES: &str =
-    "draft, open, active, in_progress, blocked, completed, done, cancelled, removed, skipped, all";
+const STATUS_VALUES: &str = "draft, open, active, blocked, completed, cancelled, removed, all";
 
 /// Plan subcommands.
 #[derive(Debug, Subcommand)]
@@ -272,12 +271,11 @@ fn matches_status(status: &Status, filter: &str) -> bool {
     match filter {
         "draft" => matches!(status, Status::Draft),
         "open" => matches!(status, Status::Open),
-        "active" | "in_progress" => matches!(status, Status::Active),
+        "active" => matches!(status, Status::Active),
         "blocked" => matches!(status, Status::Blocked(_)),
-        "completed" | "done" => status.is_completed(),
+        "completed" => status.is_completed(),
         "cancelled" => status.is_cancelled(),
         "removed" => status.is_removed(),
-        "skipped" => status.terminal_reason() == Some(TerminalReason::Skipped),
         _ => false,
     }
 }
@@ -285,17 +283,7 @@ fn matches_status(status: &Status, filter: &str) -> bool {
 fn validate_status(status: &str) -> anyhow::Result<()> {
     if matches!(
         status,
-        "draft"
-            | "open"
-            | "active"
-            | "in_progress"
-            | "blocked"
-            | "completed"
-            | "done"
-            | "cancelled"
-            | "removed"
-            | "skipped"
-            | "all"
+        "draft" | "open" | "active" | "blocked" | "completed" | "cancelled" | "removed" | "all"
     ) {
         Ok(())
     } else {
@@ -326,20 +314,8 @@ pub(crate) fn plan_status_label(status: &Status) -> &'static str {
         Status::Open => "open",
         Status::Active => "active",
         Status::Blocked(_) => "blocked",
+        Status::Terminal(state) if state.reason.is_removed() => "removed",
         Status::Terminal(state) => state.reason.as_str(),
-    }
-}
-
-fn step_status_label(status: &Status) -> &'static str {
-    match status {
-        Status::Draft | Status::Open => "pending",
-        Status::Active => "in_progress",
-        Status::Blocked(_) => "blocked",
-        Status::Terminal(state) => match state.reason {
-            TerminalReason::Completed => "completed",
-            TerminalReason::Cancelled => "cancelled",
-            TerminalReason::Removed | TerminalReason::Skipped => "skipped",
-        },
     }
 }
 
@@ -489,7 +465,7 @@ fn plan_step_record(step: &repository_state_domain::PlanStep) -> PlanStepRecord 
         id: step.id().as_str().to_owned(),
         title: step.title().into_owned(),
         description: step.description().to_owned(),
-        status: step_status_label(step.status()),
+        status: plan_status_label(step.status()),
         verification: step.verification().map(ToOwned::to_owned),
         created_at: step.meta().created_at(),
         updated_at: step.meta().updated_at(),
@@ -573,7 +549,7 @@ fn human_plan(plan: &Plan) -> String {
         for (index, step) in plan.steps().iter().enumerate() {
             let _ = writeln!(output, "\n{}. {}", index + 1, step.title());
             let _ = writeln!(output, "   id: {}", step.id());
-            let _ = writeln!(output, "   status: {}", step_status_label(step.status()));
+            let _ = writeln!(output, "   status: {}", plan_status_label(step.status()));
             if !step.description().trim().is_empty() && step.description() != step.title() {
                 output.push('\n');
                 for line in step.description().trim().lines() {
@@ -594,7 +570,7 @@ fn human_plan(plan: &Plan) -> String {
 mod tests {
     use super::*;
     use chrono::{DateTime, Utc};
-    use repository_state_domain::{PlanMode, PlanStep, StepId};
+    use repository_state_domain::{PlanMode, PlanStep, StepId, TerminalReason};
 
     fn at(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(seconds, 0).expect("valid timestamp")
@@ -718,25 +694,26 @@ mod tests {
         assert!(output.contains("Ship it"));
         assert!(output.contains("1. Build"));
         assert!(output.contains("id: s1"));
-        assert!(output.contains("status: pending"));
+        assert!(output.contains("status: draft"));
     }
 
     #[test]
     fn validates_statuses() {
         assert!(validate_status("active").is_ok());
         assert!(validate_status("all").is_ok());
+        assert!(validate_status("in_progress").is_err());
+        assert!(validate_status("done").is_err());
+        assert!(validate_status("skipped").is_err());
         assert!(validate_status("unknown").is_err());
     }
 
     #[test]
-    fn maps_plan_and_step_statuses() {
+    fn maps_plan_statuses() {
         assert_eq!(plan_status_label(&Status::Draft), "draft");
         assert_eq!(plan_status_label(&Status::Active), "active");
-        assert_eq!(step_status_label(&Status::Draft), "pending");
-        assert_eq!(step_status_label(&Status::Active), "in_progress");
         assert_eq!(
-            step_status_label(&Status::terminal(at(1), TerminalReason::Skipped)),
-            "skipped"
+            plan_status_label(&Status::terminal(at(1), TerminalReason::Skipped)),
+            "removed"
         );
     }
 }

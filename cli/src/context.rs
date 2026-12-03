@@ -566,6 +566,7 @@ fn status_label(status: &Status) -> &'static str {
         Status::Open => "open",
         Status::Active => "active",
         Status::Blocked(_) => "blocked",
+        Status::Terminal(state) if state.reason.is_removed() => "removed",
         Status::Terminal(state) => state.reason.as_str(),
     }
 }
@@ -904,6 +905,13 @@ mod tests {
             status_label(&Status::terminal(
                 at(1),
                 repository_state_domain::TerminalReason::Removed
+            )),
+            "removed"
+        );
+        assert_eq!(
+            status_label(&Status::terminal(
+                at(1),
+                repository_state_domain::TerminalReason::Skipped
             )),
             "removed"
         );
