@@ -14,7 +14,7 @@ use crate::context::{catalog_headings, topic_abstract, topic_warnings};
 use crate::output::write_stdout;
 use crate::plan::{current_step_ids, plan_status_label};
 use crate::store::{open_existing, resolve_repository};
-use crate::todo::legacy_status;
+use crate::todo::status_label;
 
 const ACTIONABLE_LIMIT: usize = 8;
 const CONTEXT_LIMIT: usize = 8;
@@ -251,7 +251,7 @@ fn actionable_todos(
         .map(|todo| ActionableTodo {
             id: todo.id().as_str().to_owned(),
             title: bounded_text(todo.title().as_ref(), SUMMARY_TEXT_LIMIT),
-            status: legacy_status(todo.status()),
+            status: status_label(todo.status()),
             owner: todo
                 .owner()
                 .map(|owner| bounded_text(owner, OWNER_TEXT_LIMIT)),

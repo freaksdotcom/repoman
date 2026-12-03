@@ -165,10 +165,10 @@ snapshots that have no legacy event.
 
 ### Phase 4: Todo domain
 
-- Implement add, edit, claim, block, waiting, deferred, resume, done, reopen,
-  remove, restore, read, list, and history.
-- `waiting` and `deferred` set status `blocked` with `review_after`; `done`
-  enters terminal state with reason `completed`.
+- Implement add, edit, claim, block, resume, complete, reopen, remove, restore,
+  read, list, and history.
+- `block` sets status `blocked` with an optional reason and review time;
+  `complete` enters terminal state with reason `completed`.
 - Map `sort_order`, `tags_json`, `review_after`, and tombstones.
 - Enforce the shared status transition matrix and size limits.
 - Verify owner filtering and scheduled-work visibility.

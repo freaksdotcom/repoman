@@ -7,8 +7,7 @@ use anyhow::{Context, anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use repository_state_domain::{
-    BlockReason, BlockedState, RecordInfo, RecordTags, RepositoryKey, Status, Tags, TerminalReason,
-    Todo, TodoId,
+    BlockReason, BlockedState, RecordInfo, RecordTags, RepositoryKey, Status, Tags, Todo, TodoId,
 };
 use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
@@ -17,7 +16,7 @@ use serde::Serialize;
 use crate::output::write_stdout;
 use crate::store::{open_existing, resolve_repository_key};
 
-const STATUS_VALUES: &str = "draft, open, active, in_progress, blocked, waiting, deferred, completed, done, cancelled, removed, skipped, all";
+const STATUS_VALUES: &str = "draft, open, active, blocked, completed, cancelled, removed, all";
 
 /// Todo subcommands.
 #[derive(Debug, Subcommand)]
@@ -34,24 +33,18 @@ pub enum TodoCommand {
     Edit(EditArgs),
     /// Claim a task and assign its owner.
     Claim(ClaimArgs),
-    /// Block a task with a reason.
+    /// Block a task with an optional reason or review time.
     Block(BlockArgs),
-    /// Schedule a task as waiting. Not implemented yet.
-    #[command(alias = "wait")]
-    Waiting(StubArgs),
-    /// Schedule a task as deferred. Not implemented yet.
-    #[command(alias = "defer")]
-    Deferred(StubArgs),
-    /// Resume a waiting or deferred task. Not implemented yet.
-    Resume(StubArgs),
-    /// Complete a task. Not implemented yet.
-    Done(StubArgs),
-    /// Reopen a completed task. Not implemented yet.
-    Reopen(StubArgs),
-    /// Remove a task. Not implemented yet.
-    Remove(StubArgs),
-    /// Restore a removed task. Not implemented yet.
-    Restore(StubArgs),
+    /// Resume a blocked task.
+    Resume(TaskArgs),
+    /// Complete a task.
+    Complete(CompleteArgs),
+    /// Reopen a completed task.
+    Reopen(TaskArgs),
+    /// Remove a task.
+    Remove(RemoveArgs),
+    /// Restore a removed task.
+    Restore(TaskArgs),
 }
 
 /// Arguments shared by `read`, `show`, and `list`.
@@ -84,13 +77,6 @@ pub struct ReadArgs {
     /// Field projection. Not implemented yet.
     #[arg(long)]
     pub fields: Option<String>,
-}
-
-/// Arguments for commands that are parsed but not implemented yet.
-#[derive(Debug, Args)]
-pub struct StubArgs {
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub args: Vec<String>,
 }
 
 /// Arguments for `todo add`.
@@ -138,7 +124,7 @@ pub struct EditArgs {
     /// Replacement sort order.
     #[arg(long)]
     pub order: Option<i64>,
-    /// Replacement status: open or in_progress.
+    /// Replacement status: open or active.
     #[arg(long, value_name = "STATUS")]
     pub status: Option<String>,
 }
@@ -159,7 +145,37 @@ pub struct BlockArgs {
     pub task_id: String,
     /// Reason the task is blocked.
     #[arg(long)]
-    pub reason: String,
+    pub reason: Option<String>,
+    /// Review boundary as an RFC 3339 or English date/time.
+    #[arg(long)]
+    pub review_after: Option<String>,
+}
+
+/// Arguments for commands that need only a task ID.
+#[derive(Debug, Args)]
+pub struct TaskArgs {
+    /// Exact task ID.
+    pub task_id: String,
+}
+
+/// Arguments for `todo complete`.
+#[derive(Debug, Args)]
+pub struct CompleteArgs {
+    /// Exact task ID.
+    pub task_id: String,
+    /// Evidence that the task is complete.
+    #[arg(long)]
+    pub verification: String,
+}
+
+/// Arguments for `todo remove`.
+#[derive(Debug, Args)]
+pub struct RemoveArgs {
+    /// Exact task ID.
+    pub task_id: String,
+    /// Confirm the removal.
+    #[arg(long)]
+    pub approved: bool,
 }
 
 enum OutputMode {
@@ -194,18 +210,12 @@ pub fn run(
         TodoCommand::Edit(args) => run_edit(repo, db, json, args),
         TodoCommand::Claim(args) => run_claim(repo, db, json, args),
         TodoCommand::Block(args) => run_block(repo, db, json, args),
-        TodoCommand::Waiting(_) => stub("waiting"),
-        TodoCommand::Deferred(_) => stub("deferred"),
-        TodoCommand::Resume(_) => stub("resume"),
-        TodoCommand::Done(_) => stub("done"),
-        TodoCommand::Reopen(_) => stub("reopen"),
-        TodoCommand::Remove(_) => stub("remove"),
-        TodoCommand::Restore(_) => stub("restore"),
+        TodoCommand::Resume(args) => run_resume(repo, db, json, args),
+        TodoCommand::Complete(args) => run_complete(repo, db, json, args),
+        TodoCommand::Reopen(args) => run_reopen(repo, db, json, args),
+        TodoCommand::Remove(args) => run_remove(repo, db, json, args),
+        TodoCommand::Restore(args) => run_restore(repo, db, json, args),
     }
-}
-
-fn stub(command: &str) -> anyhow::Result<()> {
-    bail!("todo {command} is not implemented yet")
 }
 
 fn run_read(
@@ -313,13 +323,93 @@ fn run_block(
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
     let repository_key = resolve_repository_key(repo)?;
-    let todo = block_todo(&mut store, &repository_key, args)?;
+    let BlockArgs {
+        task_id,
+        reason,
+        review_after,
+    } = args;
+    let review_after = review_after
+        .as_deref()
+        .map(parse_review_after)
+        .transpose()?;
+    let todo = block_todo(
+        &mut store,
+        &repository_key,
+        &task_id,
+        reason.as_deref(),
+        review_after,
+    )?;
     if json {
         write_stdout(&serde_json::to_string_pretty(&todo_record(&todo, None))?)?;
     } else {
         write_stdout(&format!("blocked {}  {}\n", todo.id(), todo.title()))?;
     }
     Ok(())
+}
+
+fn run_resume(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: TaskArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let todo = resume_todo(&mut store, &repository_key, &args.task_id)?;
+    write_todo_result(&todo, json, "resumed")
+}
+
+fn run_complete(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: CompleteArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let todo = complete_todo(
+        &mut store,
+        &repository_key,
+        &args.task_id,
+        &args.verification,
+    )?;
+    write_todo_result(&todo, json, "completed")
+}
+
+fn run_reopen(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: TaskArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let todo = reopen_todo(&mut store, &repository_key, &args.task_id)?;
+    write_todo_result(&todo, json, "reopened")
+}
+
+fn run_remove(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: RemoveArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let todo = remove_todo(&mut store, &repository_key, &args)?;
+    write_todo_result(&todo, json, "removed")
+}
+
+fn run_restore(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: TaskArgs,
+) -> anyhow::Result<()> {
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let todo = restore_todo(&mut store, &repository_key, &args.task_id)?;
+    write_todo_result(&todo, json, "restored")
 }
 
 fn edit_todo(
@@ -379,8 +469,8 @@ fn edit_todo(
         }
         let next = match status {
             "open" => Status::Open,
-            "active" | "in_progress" => Status::Active,
-            _ => bail!("invalid edit status {status:?}; expected open or in_progress"),
+            "active" => Status::Active,
+            _ => bail!("invalid edit status {status:?}; expected open or active"),
         };
         let now = Utc::now();
         if next == Status::Active && todo.meta().started_at().is_none() {
@@ -417,22 +507,121 @@ fn claim_todo(
 fn block_todo(
     store: &mut SqliteStore,
     repository: &RepositoryKey,
-    args: BlockArgs,
+    task_id: &str,
+    reason: Option<&str>,
+    review_after: Option<DateTime<Utc>>,
 ) -> anyhow::Result<Todo> {
-    let current = load_mutable_todo(store, repository, &args.task_id)?;
+    let current = load_mutable_todo(store, repository, task_id)?;
     if current.status().is_terminal() {
         bail!("use todo reopen before blocking a terminal task");
     }
-    let reason = args.reason.trim();
-    if reason.is_empty() {
+    if reason.is_none() && review_after.is_none() {
+        bail!("block requires --reason or --review-after");
+    }
+    let reason = reason.map(str::trim);
+    if reason.is_some_and(str::is_empty) {
         bail!("reason must be a non-empty string");
     }
     let mut todo = current.clone();
     todo.set_status(Status::Blocked(BlockedState {
-        reason: Some(BlockReason::Text(reason.to_owned())),
-        review_after: None,
+        reason: reason.map(|reason| BlockReason::Text(reason.to_owned())),
+        review_after,
     }));
     save_todo_change(store, repository, &current, todo)
+}
+
+fn resume_todo(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    task_id: &str,
+) -> anyhow::Result<Todo> {
+    let current = load_mutable_todo(store, repository, task_id)?;
+    if current.status().blocked_state().is_none() {
+        bail!("only blocked tasks can be resumed");
+    }
+    let mut todo = current.clone();
+    todo.set_status(Status::Open);
+    save_todo_change(store, repository, &current, todo)
+}
+
+fn complete_todo(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    task_id: &str,
+    verification: &str,
+) -> anyhow::Result<Todo> {
+    let current = load_mutable_todo(store, repository, task_id)?;
+    if current.status().is_completed() {
+        bail!("task is already done");
+    }
+    if !matches!(current.status(), Status::Active | Status::Blocked(_)) {
+        bail!("only active or blocked tasks can be completed; claim the task first");
+    }
+    let verification = verification.trim();
+    if verification.is_empty() {
+        bail!("verification must be a non-empty string");
+    }
+    let mut todo = current.clone();
+    todo.set_verification(Some(verification.to_owned()));
+    todo.mark_completed(Utc::now());
+    save_todo_change(store, repository, &current, todo)
+}
+
+fn reopen_todo(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    task_id: &str,
+) -> anyhow::Result<Todo> {
+    let current = load_mutable_todo(store, repository, task_id)?;
+    if !current.status().is_completed() {
+        bail!("only completed tasks can be reopened");
+    }
+    let mut todo = current.clone();
+    todo.set_verification(None);
+    todo.set_status(Status::Open);
+    save_todo_change(store, repository, &current, todo)
+}
+
+fn remove_todo(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: &RemoveArgs,
+) -> anyhow::Result<Todo> {
+    if !args.approved {
+        bail!("removal requires explicit user approval and --approved");
+    }
+    let current = load_mutable_todo(store, repository, &args.task_id)?;
+    if current.status().is_terminal() {
+        bail!("reopen a terminal task before removing it");
+    }
+    let mut todo = current.clone();
+    todo.mark_removed(Utc::now());
+    save_todo_change(store, repository, &current, todo)
+}
+
+fn restore_todo(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    task_id: &str,
+) -> anyhow::Result<Todo> {
+    let current = store
+        .todo(repository, &TodoId::new(task_id))?
+        .ok_or_else(|| anyhow!("task not found: {task_id}"))?;
+    if !current.status().is_removed() {
+        bail!("only removed tasks can be restored");
+    }
+    let mut todo = current.clone();
+    todo.set_verification(None);
+    todo.set_status(Status::Open);
+    save_todo_change(store, repository, &current, todo)
+}
+
+fn write_todo_result(todo: &Todo, json: bool, action: &str) -> anyhow::Result<()> {
+    if json {
+        write_stdout(&serde_json::to_string_pretty(&todo_record(todo, None))?)
+    } else {
+        write_stdout(&format!("{action} {}  {}\n", todo.id(), todo.title()))
+    }
 }
 
 fn load_mutable_todo(
@@ -587,13 +776,19 @@ fn parse_due_by(value: &str) -> anyhow::Result<DateTime<Utc>> {
 }
 
 fn parse_due_by_with(value: &str, now: DateTime<Utc>) -> anyhow::Result<DateTime<Utc>> {
+    parse_timestamp(value, "--due-by", now)
+}
+
+fn parse_review_after(value: &str) -> anyhow::Result<DateTime<Utc>> {
+    parse_timestamp(value, "--review-after", Utc::now())
+}
+
+fn parse_timestamp(value: &str, flag: &str, now: DateTime<Utc>) -> anyhow::Result<DateTime<Utc>> {
     match DateTime::parse_from_rfc3339(value) {
         Ok(parsed) => Ok(parsed.with_timezone(&Utc)),
         Err(rfc_error) => interim::parse_date_string(value, now, interim::Dialect::Uk)
             .with_context(|| {
-                format!(
-                    "parse --due-by {value:?} as RFC 3339 ({rfc_error}) or an English date/time"
-                )
+                format!("parse {flag} {value:?} as RFC 3339 ({rfc_error}) or an English date/time")
             }),
     }
 }
@@ -682,15 +877,11 @@ fn matches_status(status: &Status, filter: &str) -> bool {
     match filter {
         "draft" => matches!(status, Status::Draft),
         "open" => matches!(status, Status::Open),
-        "active" | "in_progress" => matches!(status, Status::Active),
-        "blocked" => status
-            .blocked_state()
-            .is_some_and(|state| state.review_after.is_none()),
-        "waiting" | "deferred" => status.review_after().is_some(),
-        "completed" | "done" => status.is_completed(),
+        "active" => matches!(status, Status::Active),
+        "blocked" => matches!(status, Status::Blocked(_)),
+        "completed" => status.is_completed(),
         "cancelled" => status.is_cancelled(),
         "removed" => status.is_removed(),
-        "skipped" => status.terminal_reason() == Some(TerminalReason::Skipped),
         _ => false,
     }
 }
@@ -698,19 +889,7 @@ fn matches_status(status: &Status, filter: &str) -> bool {
 fn validate_status(status: &str) -> anyhow::Result<()> {
     if matches!(
         status,
-        "draft"
-            | "open"
-            | "active"
-            | "in_progress"
-            | "blocked"
-            | "waiting"
-            | "deferred"
-            | "completed"
-            | "done"
-            | "cancelled"
-            | "removed"
-            | "skipped"
-            | "all"
+        "draft" | "open" | "active" | "blocked" | "completed" | "cancelled" | "removed" | "all"
     ) {
         Ok(())
     } else {
@@ -736,18 +915,14 @@ fn limit_entries(mut entries: Vec<Entry>, limit: Option<usize>) -> Vec<Entry> {
     entries
 }
 
-pub(crate) fn legacy_status(status: &Status) -> &'static str {
+pub(crate) fn status_label(status: &Status) -> &'static str {
     match status {
         Status::Draft => "draft",
         Status::Open => "open",
-        Status::Active => "in_progress",
-        Status::Blocked(_) if status.review_after().is_some() => "waiting",
+        Status::Active => "active",
         Status::Blocked(_) => "blocked",
-        Status::Terminal(state) => match state.reason {
-            TerminalReason::Completed => "done",
-            TerminalReason::Cancelled => "cancelled",
-            TerminalReason::Removed | TerminalReason::Skipped => "removed",
-        },
+        Status::Terminal(state) if state.reason.is_removed() => "removed",
+        Status::Terminal(state) => state.reason.as_str(),
     }
 }
 
@@ -773,7 +948,7 @@ fn summary_json(entries: &[Entry], all_repos: bool) -> anyhow::Result<String> {
         .map(|entry| TodoSummary {
             id: entry.todo.id().as_str().to_owned(),
             title: entry.todo.title().into_owned(),
-            status: legacy_status(entry.todo.status()),
+            status: status_label(entry.todo.status()),
             owner: entry.todo.owner().map(ToOwned::to_owned),
             review_after: entry.todo.status().review_after(),
             updated_at: entry.todo.meta().updated_at(),
@@ -828,7 +1003,7 @@ fn todo_record(todo: &Todo, repository_key: Option<&str>) -> TodoRecord {
         id: todo.id().as_str().to_owned(),
         title: todo.title().into_owned(),
         description: todo.description().to_owned(),
-        status: legacy_status(status),
+        status: status_label(status),
         owner: todo.owner().map(ToOwned::to_owned),
         tags: todo.tags().iter().cloned().collect(),
         order: todo.sort_order,
@@ -867,12 +1042,12 @@ fn human_list(entries: &[Entry], all_repos: bool) -> String {
     }
     let width = entries
         .iter()
-        .map(|entry| legacy_status(entry.todo.status()).len())
+        .map(|entry| status_label(entry.todo.status()).len())
         .max()
         .unwrap_or(0);
     let mut output = String::new();
     for entry in entries {
-        let status = legacy_status(entry.todo.status());
+        let status = status_label(entry.todo.status());
         let owner = entry
             .todo
             .owner()
@@ -937,10 +1112,10 @@ mod tests {
         }
     }
 
-    fn block_args(task_id: &str, reason: &str) -> BlockArgs {
-        BlockArgs {
+    fn remove_args(task_id: &str, approved: bool) -> RemoveArgs {
+        RemoveArgs {
             task_id: task_id.to_owned(),
-            reason: reason.to_owned(),
+            approved,
         }
     }
 
@@ -1023,11 +1198,11 @@ mod tests {
     }
 
     #[test]
-    fn human_output_matches_legacy_shape() {
+    fn human_output_uses_unified_status() {
         let mut item = todo("t1", Status::Active, 10);
         item.set_owner(Some("alice".to_owned()));
         let output = human_list(&[entry(item)], false);
-        assert!(output.contains("in_progress  t1  t1 @alice"));
+        assert!(output.contains("active  t1  t1 @alice"));
     }
 
     #[test]
@@ -1143,7 +1318,7 @@ mod tests {
         args.owner = Some("alice".to_owned());
         args.tags = Some(vec!["Backend Ops".to_owned()]);
         args.order = Some(42);
-        args.status = Some("in_progress".to_owned());
+        args.status = Some("active".to_owned());
         let edited = edit_todo(&mut store, &repository, args).unwrap();
 
         assert_eq!(edited.title(), "Updated title");
@@ -1236,7 +1411,9 @@ mod tests {
         let blocked = block_todo(
             &mut store,
             &repository,
-            block_args("t1", " waiting on upstream "),
+            "t1",
+            Some(" waiting on upstream "),
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -1258,6 +1435,71 @@ mod tests {
         store.save_todo(&repository, completed, None).unwrap();
 
         assert!(claim_todo(&mut store, &repository, claim_args("t1", "alice")).is_err());
-        assert!(block_todo(&mut store, &repository, block_args("t1", "reason")).is_err());
+        assert!(block_todo(&mut store, &repository, "t1", Some("reason"), None).is_err());
+    }
+
+    #[test]
+    fn lifecycle_commands_transition_task_status() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        create_todo(
+            &mut store,
+            &repository,
+            AddArgs {
+                title: "Task".to_owned(),
+                id: Some("t1".to_owned()),
+                description: String::new(),
+                owner: None,
+                tags: Vec::new(),
+                order: None,
+            },
+        )
+        .unwrap();
+
+        let scheduled = block_todo(&mut store, &repository, "t1", None, Some(at(100))).unwrap();
+        assert_eq!(scheduled.status().review_after(), Some(at(100)));
+        let resumed = resume_todo(&mut store, &repository, "t1").unwrap();
+        assert_eq!(resumed.status(), &Status::Open);
+        assert_eq!(resumed.status().review_after(), None);
+
+        claim_todo(&mut store, &repository, claim_args("t1", "alice")).unwrap();
+
+        let completed = complete_todo(&mut store, &repository, "t1", " verified ").unwrap();
+        assert!(completed.status().is_completed());
+        assert_eq!(completed.verification(), Some("verified"));
+        let reopened = reopen_todo(&mut store, &repository, "t1").unwrap();
+        assert_eq!(reopened.status(), &Status::Open);
+        assert_eq!(reopened.verification(), None);
+
+        let removed = remove_todo(&mut store, &repository, &remove_args("t1", true)).unwrap();
+        assert!(removed.status().is_removed());
+        let restored = restore_todo(&mut store, &repository, "t1").unwrap();
+        assert_eq!(restored.status(), &Status::Open);
+    }
+
+    #[test]
+    fn lifecycle_commands_reject_invalid_states() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        create_todo(
+            &mut store,
+            &repository,
+            AddArgs {
+                title: "Task".to_owned(),
+                id: Some("t1".to_owned()),
+                description: String::new(),
+                owner: None,
+                tags: Vec::new(),
+                order: None,
+            },
+        )
+        .unwrap();
+
+        assert!(resume_todo(&mut store, &repository, "t1").is_err());
+        assert!(block_todo(&mut store, &repository, "t1", None, None).is_err());
+        assert!(complete_todo(&mut store, &repository, "t1", "verified").is_err());
+        assert!(reopen_todo(&mut store, &repository, "t1").is_err());
+        assert!(remove_todo(&mut store, &repository, &remove_args("t1", false)).is_err());
+        assert!(restore_todo(&mut store, &repository, "t1").is_err());
     }
 }
