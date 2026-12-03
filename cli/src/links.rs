@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use clap::{Args, Subcommand};
-use repository_state_domain::{Link, RecordInfo, RepositoryKey, Status};
+use clap::{Args, Subcommand, ValueEnum};
+use repository_state_domain::{Link, LinkDomain, RecordInfo, RecordRef, RepositoryKey, Status};
 use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
 use serde::Serialize;
@@ -33,6 +33,23 @@ pub struct ListArgs {
     /// Include removed links.
     #[arg(long)]
     pub include_removed: bool,
+    /// Record reference, such as plan:p1, todo:t1, or context:c1.
+    #[arg(long, value_name = "REF")]
+    pub record: Option<String>,
+    /// Direction relative to --record.
+    #[arg(long, value_enum, requires = "record")]
+    pub direction: Option<Direction>,
+}
+
+/// Link direction relative to a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Direction {
+    /// Outgoing links.
+    From,
+    /// Incoming links.
+    To,
+    /// Both incoming and outgoing links.
+    Both,
 }
 
 struct Entry {
@@ -60,6 +77,8 @@ fn run_list(
     all_repos: bool,
     args: ListArgs,
 ) -> anyhow::Result<()> {
+    let record = args.record.as_deref().map(parse_record_ref).transpose()?;
+    let direction = args.direction.unwrap_or(Direction::Both);
     let (store, database_path) = open_existing(db)?;
     let entries = load_entries(
         &store,
@@ -67,6 +86,8 @@ fn run_list(
         repo,
         all_repos,
         args.include_removed,
+        record.as_ref(),
+        direction,
     )?;
     let entries = sort_entries(entries);
     if json {
@@ -83,6 +104,8 @@ fn load_entries(
     repo: Option<PathBuf>,
     all_repos: bool,
     include_removed: bool,
+    record: Option<&RecordRef>,
+    direction: Direction,
 ) -> anyhow::Result<Vec<Entry>> {
     let filter = RecordFilter {
         include_removed,
@@ -94,6 +117,9 @@ fn load_entries(
         for repository in diagnostics.repositories {
             let repository_key = RepositoryKey::new(repository.repository_key);
             for link in store.links(&repository_key, &filter)? {
+                if !matches_record(&link, record, direction) {
+                    continue;
+                }
                 entries.push(Entry {
                     repository_key: repository_key.clone(),
                     link,
@@ -106,11 +132,36 @@ fn load_entries(
     Ok(store
         .links(&repository_key, &filter)?
         .into_iter()
+        .filter(|link| matches_record(link, record, direction))
         .map(|link| Entry {
             repository_key: repository_key.clone(),
             link,
         })
         .collect())
+}
+
+fn parse_record_ref(value: &str) -> anyhow::Result<RecordRef> {
+    let (kind, id) = value
+        .split_once(':')
+        .ok_or_else(|| anyhow::anyhow!("record ref must be KIND:ID, such as plan:p1 or todo:t1"))?;
+    let domain = LinkDomain::from_text(kind).ok_or_else(|| {
+        anyhow::anyhow!("invalid record ref kind {kind:?}; expected todo, context, or plan")
+    })?;
+    if id.is_empty() {
+        anyhow::bail!("record ref ID must be non-empty");
+    }
+    Ok(RecordRef::new(domain, id))
+}
+
+fn matches_record(link: &Link, record: Option<&RecordRef>, direction: Direction) -> bool {
+    let Some(record) = record else {
+        return true;
+    };
+    match direction {
+        Direction::From => link.source() == record,
+        Direction::To => link.target() == record,
+        Direction::Both => link.source() == record || link.target() == record,
+    }
 }
 
 fn sort_entries(mut entries: Vec<Entry>) -> Vec<Entry> {
@@ -246,5 +297,34 @@ mod tests {
     #[test]
     fn empty_list_reports_no_links() {
         assert_eq!(human_list(&[], false), "No links.\n");
+    }
+
+    #[test]
+    fn record_ref_parser_accepts_known_kinds() {
+        assert_eq!(
+            parse_record_ref("plan:p1").unwrap(),
+            RecordRef::plan(&PlanId::new("p1"))
+        );
+        assert_eq!(
+            parse_record_ref("todo:t1").unwrap(),
+            RecordRef::todo(&TodoId::new("t1"))
+        );
+        assert!(parse_record_ref("unknown:id").is_err());
+        assert!(parse_record_ref("plan:").is_err());
+        assert!(parse_record_ref("plan").is_err());
+    }
+
+    #[test]
+    fn matches_record_filters_by_direction() {
+        let entry = entry();
+        let plan = RecordRef::plan(&PlanId::new("p1"));
+        let todo = RecordRef::todo(&TodoId::new("t1"));
+        assert!(matches_record(&entry.link, None, Direction::Both));
+        assert!(matches_record(&entry.link, Some(&plan), Direction::From));
+        assert!(matches_record(&entry.link, Some(&todo), Direction::To));
+        assert!(matches_record(&entry.link, Some(&plan), Direction::Both));
+        assert!(matches_record(&entry.link, Some(&todo), Direction::Both));
+        assert!(!matches_record(&entry.link, Some(&todo), Direction::From));
+        assert!(!matches_record(&entry.link, Some(&plan), Direction::To));
     }
 }
