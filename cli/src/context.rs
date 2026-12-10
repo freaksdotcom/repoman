@@ -38,8 +38,8 @@ pub enum ContextCommand {
     Add(WriteArgs),
     /// Edit a context topic from a JSON document.
     Edit(WriteArgs),
-    /// Remove a context topic. Not implemented yet.
-    Remove(StubArgs),
+    /// Remove a live context topic.
+    Remove(RemoveArgs),
 }
 
 /// Arguments for `context list`.
@@ -122,11 +122,14 @@ struct ContextDocument {
     sections: Vec<ContextSection>,
 }
 
-/// Arguments for commands that are parsed but not implemented yet.
+/// Arguments for `context remove`.
 #[derive(Debug, Args)]
-pub struct StubArgs {
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub args: Vec<String>,
+pub struct RemoveArgs {
+    /// Exact topic ID.
+    pub topic_id: String,
+    /// Confirm the removal.
+    #[arg(long)]
+    pub approved: bool,
 }
 
 struct Entry {
@@ -149,12 +152,8 @@ pub fn run(
         ContextCommand::Inspect(args) => run_inspect(repo, db, all_repos, args),
         ContextCommand::Add(args) => run_add(repo, db, json, all_repos, args),
         ContextCommand::Edit(args) => run_edit(repo, db, json, all_repos, args),
-        ContextCommand::Remove(_) => stub("remove"),
+        ContextCommand::Remove(args) => run_remove(repo, db, json, all_repos, args),
     }
-}
-
-fn stub(command: &str) -> anyhow::Result<()> {
-    bail!("context {command} is not implemented yet")
 }
 
 fn run_list(
@@ -337,6 +336,40 @@ fn run_edit(
     topic.touch(Utc::now());
     let topic = store.save_context(&repository_key, topic, Some(revision))?;
     write_topic_result(&store, &repository_key, &topic, json, "edited")
+}
+
+fn run_remove(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    all_repos: bool,
+    args: RemoveArgs,
+) -> anyhow::Result<()> {
+    if all_repos {
+        bail!("--all-repos cannot be used with context remove");
+    }
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let topic = remove_context(&mut store, &repository_key, &args)?;
+    write_topic_result(&store, &repository_key, &topic, json, "removed")
+}
+
+fn remove_context(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    args: &RemoveArgs,
+) -> anyhow::Result<ContextTopic> {
+    if !args.approved {
+        bail!("removal requires explicit user approval and --approved");
+    }
+    let current = load_topic(store, repository, &args.topic_id, false)?;
+    if current.status().is_terminal() {
+        bail!("only live context topics can be removed");
+    }
+    let revision = current.meta().revision();
+    let mut topic = current;
+    topic.mark_removed(Utc::now());
+    Ok(store.save_context(repository, topic, Some(revision))?)
 }
 
 fn read_document(path: &str) -> anyhow::Result<ContextDocument> {
@@ -1208,6 +1241,42 @@ mod tests {
 
         assert!(load_topic(&store, &repository, "topic", false).is_err());
         assert!(load_topic(&store, &repository, "topic", true).is_ok());
+    }
+
+    fn remove_args(topic_id: &str, approved: bool) -> RemoveArgs {
+        RemoveArgs {
+            topic_id: topic_id.to_owned(),
+            approved,
+        }
+    }
+
+    #[test]
+    fn remove_requires_approval_and_hides_the_topic() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .save_context(&repository, topic("summary", Vec::new()), None)
+            .unwrap();
+
+        assert!(remove_context(&mut store, &repository, &remove_args("topic", false)).is_err());
+        let removed = remove_context(&mut store, &repository, &remove_args("topic", true)).unwrap();
+        assert!(removed.status().is_removed());
+        assert!(load_topic(&store, &repository, "topic", false).is_err());
+        assert!(load_topic(&store, &repository, "topic", true).is_ok());
+        assert!(remove_context(&mut store, &repository, &remove_args("topic", true)).is_err());
+    }
+
+    #[test]
+    fn remove_rejects_terminal_topics() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        let mut cancelled = topic("summary", Vec::new());
+        cancelled.mark_cancelled(at(1));
+        store.save_context(&repository, cancelled, None).unwrap();
+
+        let error =
+            remove_context(&mut store, &repository, &remove_args("topic", true)).unwrap_err();
+        assert!(error.to_string().contains("only live context topics"));
     }
 
     #[test]
