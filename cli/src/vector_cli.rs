@@ -2,19 +2,23 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 
 use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand};
 use repository_state_domain::{LinkDomain, RepositoryKey};
-use repository_state_store::{ChunkAnchorId, EmbeddingConfig, RerankConfig, SemanticSearchHit};
+use repository_state_store::{EmbeddingConfig, RerankConfig, SemanticSearchHit};
 use repository_state_store_sqlite::{
-    Embedder, HttpEmbedder, HttpReranker, Reranker, SqliteStore, SqliteStoreError, diagnostics,
+    Embedder, HttpEmbedder, HttpReranker, RawTextHit, RawVectorHit, Reranker, SqliteStore,
+    SqliteStoreError, diagnostics,
 };
 
 use crate::config;
 use crate::output::write_stdout;
 use crate::store::{open_existing, resolve_repository_key};
+
+const RRF_K: f32 = 60.0;
 
 /// Arguments for `search`.
 #[derive(Debug, Args)]
@@ -27,10 +31,10 @@ pub struct SearchArgs {
     /// Maximum results.
     #[arg(long, default_value_t = 5)]
     pub limit: usize,
-    /// Run an incremental index before searching.
+    /// Run an incremental index before searching. Requires embedding configuration.
     #[arg(long)]
     pub refresh: bool,
-    /// Rerank vector candidates with the configured reranker.
+    /// Rerank fused candidates with the configured reranker.
     #[arg(long)]
     pub rerank: bool,
     /// Include the full matched chunk text in results.
@@ -114,8 +118,7 @@ pub fn run_search(
     let (_, config) = config::load_default_config().context("load config")?;
     let embedding = config
         .embedding_config()
-        .map_err(|error| anyhow!("state-embedding-unconfigured: {error}"))?
-        .ok_or_else(|| anyhow!("state-embedding-unconfigured: embedding is not configured"))?;
+        .map_err(|error| anyhow!("state-embedding-unconfigured: {error}"))?;
     let reranker_config = if args.rerank {
         Some(
             config
@@ -128,7 +131,6 @@ pub fn run_search(
     } else {
         None
     };
-    let embedder = build_embedder(&embedding)?;
     let reranker = reranker_config.as_ref().map(build_reranker).transpose()?;
     let include_terminal = if args.noterminal {
         false
@@ -138,11 +140,15 @@ pub fn run_search(
     let (mut store, database_path) = open_existing(db)?;
     let repositories = select_repositories(&store, &database_path, repo, all_repos)?;
     if args.refresh {
+        let embedding = embedding
+            .as_ref()
+            .ok_or_else(|| anyhow!("--refresh requires embedding configuration"))?;
+        let embedder = build_embedder(embedding)?;
         let mut progress = std::io::stderr().lock();
         store
             .index_repositories(
                 &repositories,
-                &embedding,
+                embedding,
                 &embedder,
                 false,
                 all_repos,
@@ -150,48 +156,59 @@ pub fn run_search(
             )
             .map_err(state_error)?;
     }
-    store
-        .validate_query_embedding_config(&embedding)
-        .map_err(state_error)?;
-    let query = embedder.embed(&[args.text()])?;
-    let query = query
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow!("embedding provider returned no query vector"))?;
+    let embedder = embedding.as_ref().map(build_embedder).transpose()?;
+    let vector_available = if let Some(embedding) = &embedding {
+        match store.validate_query_embedding_config(embedding) {
+            Ok(()) => true,
+            Err(SqliteStoreError::VectorUnavailable(_)) => false,
+            Err(error) => return Err(state_error(error)),
+        }
+    } else {
+        false
+    };
+    let query_vector = if vector_available {
+        let vector = embedder
+            .as_ref()
+            .ok_or_else(|| anyhow!("embedding provider is not configured"))?
+            .embed(&[args.text()])?;
+        Some(
+            vector
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow!("embedding provider returned no query vector"))?,
+        )
+    } else {
+        None
+    };
+    let query_text = args.text();
     let candidate_limit = reranker_config
         .as_ref()
-        .map_or(args.limit, |config| config.candidates.max(args.limit));
+        .map_or(args.limit.saturating_mul(4).max(20), |config| {
+            config.candidates.max(args.limit)
+        });
     let mut candidates = Vec::new();
     for repository in &repositories {
-        for hit in store.search_vectors(
+        let text_hits = store.search_text(
             repository,
-            &query,
+            &query_text,
             candidate_limit,
             domain,
             include_terminal,
-        )? {
-            let title = first_line(&hit.text);
-            let snippet = snippet(&hit.text);
-            let matched_text = args.include_text.then(|| hit.text.clone());
-            let text = hit.text;
-            let search_hit = SemanticSearchHit {
-                repository: repository.clone(),
-                domain: hit.domain,
-                record_id: hit.record_id,
-                section_id: hit.section_id.map(ChunkAnchorId::new),
-                revision: hit.record_revision,
-                distance: hit.distance,
-                rerank_score: None,
-                title,
-                snippet,
-                text: matched_text,
-                stale: hit.stale,
-            };
-            candidates.push((search_hit, text));
-        }
+        )?;
+        let vector_hits = if let Some(query) = &query_vector {
+            store.search_vectors(repository, query, candidate_limit, domain, include_terminal)?
+        } else {
+            Vec::new()
+        };
+        candidates.extend(fuse_hits(
+            repository,
+            text_hits,
+            vector_hits,
+            args.include_text,
+        ));
     }
     if let Some(reranker) = &reranker {
-        candidates.sort_by(|(left, _), (right, _)| left.distance.total_cmp(&right.distance));
+        sort_candidates(&mut candidates);
         candidates.truncate(candidate_limit);
         let documents = candidates
             .iter()
@@ -224,6 +241,139 @@ pub fn run_search(
 impl SearchArgs {
     fn text(&self) -> String {
         self.query.clone()
+    }
+}
+
+struct FusedCandidate {
+    hit: SemanticSearchHit,
+    text: String,
+    rrf_score: f32,
+    best_rank: (usize, u8),
+}
+
+struct FusedHitInput<'a> {
+    repository: &'a RepositoryKey,
+    domain: LinkDomain,
+    record_id: String,
+    revision: repository_state_domain::Revision,
+    text: String,
+    stale: bool,
+    distance: Option<f32>,
+    rank: usize,
+    source_priority: u8,
+    include_text: bool,
+}
+
+fn fuse_hits(
+    repository: &RepositoryKey,
+    text_hits: Vec<RawTextHit>,
+    vector_hits: Vec<RawVectorHit>,
+    include_text: bool,
+) -> Vec<(SemanticSearchHit, String)> {
+    let mut fused: HashMap<(String, String), FusedCandidate> = HashMap::new();
+    for (index, hit) in text_hits.into_iter().enumerate() {
+        let RawTextHit {
+            domain,
+            record_id,
+            record_revision,
+            text,
+            stale,
+            ..
+        } = hit;
+        add_fused(
+            &mut fused,
+            FusedHitInput {
+                repository,
+                domain,
+                record_id,
+                revision: record_revision,
+                text,
+                stale,
+                distance: None,
+                rank: index + 1,
+                source_priority: 1,
+                include_text,
+            },
+        );
+    }
+    for (index, hit) in vector_hits.into_iter().enumerate() {
+        let RawVectorHit {
+            domain,
+            record_id,
+            record_revision,
+            distance,
+            text,
+            stale,
+            ..
+        } = hit;
+        add_fused(
+            &mut fused,
+            FusedHitInput {
+                repository,
+                domain,
+                record_id,
+                revision: record_revision,
+                text,
+                stale,
+                distance: Some(distance),
+                rank: index + 1,
+                source_priority: 0,
+                include_text,
+            },
+        );
+    }
+    fused
+        .into_values()
+        .map(|candidate| {
+            let mut hit = candidate.hit;
+            hit.rrf_score = candidate.rrf_score;
+            (hit, candidate.text)
+        })
+        .collect()
+}
+
+fn add_fused(map: &mut HashMap<(String, String), FusedCandidate>, input: FusedHitInput<'_>) {
+    let key = (input.domain.as_str().to_owned(), input.record_id.clone());
+    let contribution = 1.0 / (RRF_K + input.rank as f32);
+    match map.entry(key) {
+        Entry::Vacant(entry) => {
+            let title = first_line(&input.text);
+            let snippet = snippet(&input.text);
+            entry.insert(FusedCandidate {
+                hit: SemanticSearchHit {
+                    repository: input.repository.clone(),
+                    domain: input.domain,
+                    record_id: input.record_id,
+                    section_id: None,
+                    revision: input.revision,
+                    distance: input.distance,
+                    rrf_score: contribution,
+                    rerank_score: None,
+                    title,
+                    snippet,
+                    text: input.include_text.then(|| input.text.clone()),
+                    stale: input.stale,
+                },
+                text: input.text,
+                rrf_score: contribution,
+                best_rank: (input.rank, input.source_priority),
+            });
+        }
+        Entry::Occupied(mut entry) => {
+            let candidate = entry.get_mut();
+            candidate.rrf_score += contribution;
+            let rank = (input.rank, input.source_priority);
+            if rank < candidate.best_rank {
+                candidate.best_rank = rank;
+                candidate.text = input.text.clone();
+                candidate.hit.distance = input.distance;
+                candidate.hit.revision = input.revision;
+                candidate.hit.stale = input.stale;
+                candidate.hit.title = first_line(&input.text);
+                candidate.hit.snippet = snippet(&input.text);
+                candidate.hit.text = input.include_text.then_some(input.text);
+            }
+        }
     }
 }
 
@@ -285,12 +435,35 @@ fn sort_candidates(candidates: &mut [(SemanticSearchHit, String)]) {
         |(left, _), (right, _)| match (left.rerank_score, right.rerank_score) {
             (Some(left_score), Some(right_score)) => right_score
                 .total_cmp(&left_score)
-                .then_with(|| left.distance.total_cmp(&right.distance)),
+                .then_with(|| right.rrf_score.total_cmp(&left.rrf_score))
+                .then_with(|| distance_order(left, right))
+                .then_with(|| tie_order(left, right)),
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
-            (None, None) => left.distance.total_cmp(&right.distance),
+            (None, None) => right
+                .rrf_score
+                .total_cmp(&left.rrf_score)
+                .then_with(|| distance_order(left, right))
+                .then_with(|| tie_order(left, right)),
         },
     );
+}
+
+fn tie_order(left: &SemanticSearchHit, right: &SemanticSearchHit) -> Ordering {
+    left.repository
+        .as_str()
+        .cmp(right.repository.as_str())
+        .then_with(|| left.domain.as_str().cmp(right.domain.as_str()))
+        .then_with(|| left.record_id.cmp(&right.record_id))
+}
+
+fn distance_order(left: &SemanticSearchHit, right: &SemanticSearchHit) -> Ordering {
+    match (left.distance, right.distance) {
+        (Some(left), Some(right)) => left.total_cmp(&right),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
 }
 
 fn select_repositories(
@@ -360,10 +533,19 @@ fn human_hits(hits: &[SemanticSearchHit], show_repository: bool) -> String {
             output.push('\n');
         }
         let stale = if hit.stale { " stale" } else { "" };
-        let score = hit.rerank_score.map_or_else(
-            || format!("{:.4}", hit.distance),
-            |score| format!("rerank={score:.4} distance={:.4}", hit.distance),
-        );
+        let score = match (hit.rerank_score, hit.distance) {
+            (Some(rerank), Some(distance)) => format!(
+                "rerank={rerank:.4} rrf={:.4} distance={distance:.4}",
+                hit.rrf_score
+            ),
+            (Some(rerank), None) => {
+                format!("rerank={rerank:.4} rrf={:.4}", hit.rrf_score)
+            }
+            (None, Some(distance)) => {
+                format!("rrf={:.4} distance={distance:.4}", hit.rrf_score)
+            }
+            (None, None) => format!("rrf={:.4}", hit.rrf_score),
+        };
         let section = hit
             .section_id
             .as_ref()
@@ -429,7 +611,8 @@ mod tests {
                 record_id: id.to_owned(),
                 section_id: None,
                 revision: Revision::FIRST,
-                distance,
+                distance: Some(distance),
+                rrf_score: 0.0,
                 rerank_score,
                 title: id.to_owned(),
                 snippet: id.to_owned(),
@@ -438,6 +621,58 @@ mod tests {
             },
             id.to_owned(),
         )
+    }
+
+    #[test]
+    fn rrf_fuses_text_and_vector_ranks() {
+        let repository = RepositoryKey::new("repo");
+        let text_hits = vec![
+            RawTextHit {
+                domain: LinkDomain::Todo,
+                record_id: "a".to_owned(),
+                record_revision: Revision::FIRST,
+                text: "A text".to_owned(),
+                stale: false,
+                rank: -1.0,
+            },
+            RawTextHit {
+                domain: LinkDomain::Todo,
+                record_id: "b".to_owned(),
+                record_revision: Revision::FIRST,
+                text: "B text".to_owned(),
+                stale: false,
+                rank: -2.0,
+            },
+        ];
+        let vector_hits = vec![
+            RawVectorHit {
+                domain: LinkDomain::Todo,
+                record_id: "a".to_owned(),
+                section_id: None,
+                record_revision: Revision::FIRST,
+                distance: 0.1,
+                text: "A vector".to_owned(),
+                stale: false,
+            },
+            RawVectorHit {
+                domain: LinkDomain::Todo,
+                record_id: "c".to_owned(),
+                section_id: None,
+                record_revision: Revision::FIRST,
+                distance: 0.2,
+                text: "C vector".to_owned(),
+                stale: false,
+            },
+        ];
+
+        let mut fused = fuse_hits(&repository, text_hits, vector_hits, false);
+        sort_candidates(&mut fused);
+        assert_eq!(fused[0].0.record_id, "a");
+        assert_eq!(fused[0].0.distance, Some(0.1));
+        assert!(fused[0].0.rrf_score > fused[1].0.rrf_score);
+        assert_eq!(fused[1].0.rrf_score, fused[2].0.rrf_score);
+        assert_eq!(fused[1].0.record_id, "c");
+        assert_eq!(fused[2].0.record_id, "b");
     }
 
     #[test]

@@ -6,6 +6,7 @@
 
 pub mod diagnostics;
 pub mod embedder;
+pub mod fts;
 pub mod history;
 pub mod reranker;
 pub mod vector;
@@ -35,6 +36,7 @@ use repository_state_store::{
 };
 
 pub use embedder::{EmbedError, Embedder, HttpEmbedder};
+pub use fts::RawTextHit;
 pub use history::RecordHistoryEntry;
 pub use reranker::{HttpReranker, RerankError, RerankScore, Reranker};
 pub use vector::{EmbeddingChunkId, StoredEmbeddingChunk};
@@ -182,6 +184,7 @@ impl SqliteStore {
 
     fn ensure_schema(&self) -> Result<(), SqliteStoreError> {
         self.connection.execute_batch(SCHEMA)?;
+        crate::fts::ensure_fts_backfilled(&self.connection)?;
         Ok(())
     }
 
@@ -1721,6 +1724,21 @@ CREATE TABLE IF NOT EXISTS embedding_chunks (
     embedded_at TEXT NOT NULL,
     UNIQUE (repository_id, domain, record_id, section_id, chunk_index)
 );
+
+CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
+    text,
+    tokenize = 'unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS embedding_chunks_fts_insert
+AFTER INSERT ON embedding_chunks BEGIN
+    INSERT INTO chunk_fts (rowid, text) VALUES (new.rowid, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS embedding_chunks_fts_delete
+AFTER DELETE ON embedding_chunks BEGIN
+    DELETE FROM chunk_fts WHERE rowid = old.rowid;
+END;
 
 CREATE VIEW IF NOT EXISTS current_todos AS
 SELECT s.* FROM todo_snapshots s

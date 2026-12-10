@@ -9,7 +9,8 @@ plans, links, bootstrap snapshots, validation, and semantic search. Every record
 is stored as a sequence of full snapshots. Each edit appends a snapshot with the
 next per-record revision, and current reads select the highest revision.
 Deletions append tombstone snapshots. A global change index provides ordering and
-change feeds. A sqlite-vec index provides semantic discovery over current text.
+change feeds. FTS5 BM25 and sqlite-vec indexes provide hybrid discovery over
+indexed text.
 
 The implementation is a single Rust binary. It owns its SQLite schema,
 validation, and CLI. It does not use MemPalace or an external event
@@ -71,6 +72,7 @@ this decision is revisited.
   `--changed-since` feed.
 - `sqlite-vec` supplies the vector table and KNN search. Embeddings are generated
   outside state write transactions and stored alongside a chunk mapping table.
+- FTS5 supplies BM25 text ranking over the same chunk rows.
 - The semantic index is derived data. Current snapshots remain the source of
   truth. Stale embeddings are returned with `stale: true` until the next index
   run replaces or removes them.
@@ -504,8 +506,9 @@ max_document_bytes = 2048
   resolved embedding settings with the API key omitted.
 - There is no default endpoint, model, or dimension. All three must be
   configured before vector commands run.
-- With no provider or dimension configured, `index`, `reindex`, and `search`
-  fail with `state-embedding-unconfigured`. State writes still work.
+- With no provider or dimension configured, `index` and `reindex` fail with
+  `state-embedding-unconfigured`; `search` falls back to BM25. State writes
+  still work.
 - Embedding provider failures return `state-embedding-unavailable` and never
   roll back a state mutation, because indexing is separate from state writes.
 - An embedding response must contain exactly one vector for each input with a
@@ -561,12 +564,32 @@ max_document_bytes = 2048
   revision differs from `record_revision`. Terminal and removed records are
   excluded by default and included with `--terminal`.
 
+### Full-text index
+
+- `chunk_fts` is an FTS5 table over `embedding_chunks.text`, keyed by the same
+  rowid as the embedding chunk and vector row.
+- Triggers on `embedding_chunks` insert and delete keep the FTS rows synchronized
+  with the vector chunk set.
+- Opening the store backfills `chunk_fts` from `embedding_chunks` when their row
+  counts differ, covering databases created before FTS5 was added.
+- `index` and `reindex` therefore maintain both derived indexes through the same
+  chunk rows. State writes do not touch either index.
+- BM25 searches apply the same current-status, terminal, revision, and per-record
+  deduplication rules as vector searches.
+
 ### Search behavior
 
 `search QUERY [--domain todo|context|plan] [--repo PATH|--all-repos] [--limit N]
 [--refresh] [--rerank] [--include-text] [--terminal|--noterminal] [--json]`
-embeds
-the query with the configured model and runs:
+runs two retrievals over the indexed chunks.
+
+FTS5 BM25 runs over `chunk_fts` with the query represented as quoted terms joined
+by `OR`. The query over-fetches up to `min(4096, max(N * 8, 64))` chunks, or
+`min(4096, max(N * 4, 64))` when terminal results are included, then applies
+current-status filtering and per-record deduplication.
+
+When embedding configuration is present and the vector index is compatible, the
+query is also embedded and sqlite-vec runs:
 
 ```sql
 -- Generated with only the requested filters present. The pinned sqlite-vec
@@ -585,16 +608,28 @@ eligibility are checked after the scan by joining to the current views, because
 `record_revision` metadata is not updated on state edits. The query over-fetches
 `min(4096, max(N * 8, 64))` candidates, or `min(4096, max(N * 4, 64))` when
 terminal results are included. It deduplicates by record keeping the best
-distance, and truncates to `N`. A scan that returns fewer than `N` unique record
-anchors returns fewer than `N` results.
+distance.
 
-Results return the domain, record ID, revision, distance, title, a text
-snippet, a `stale` flag, and the full matched chunk text when `--include-text`
-is passed. The best matching subsection supplies the snippet and full text, but
-the result identity is the record and no section anchor is exposed. Stale chunks
-are returned flagged rather than silently omitted, so an edited record still
-appears until `index` or `search --refresh` runs. `N` is capped at sqlite-vec's
-4096 KNN limit.
+Both ranked lists are merged with reciprocal rank fusion:
+
+```text
+rrf(record) = sum(1 / (60 + rank) for each source listing the record)
+```
+
+Source weights are equal. The fused list is ordered by `rrf` descending, then by
+vector distance when present, then by record identity. The best-ranked source
+for a record supplies its title, snippet, revision, and `--include-text` content.
+If embedding configuration or the vector index is absent, search returns the
+BM25 list alone. A model/index mismatch still fails with
+`state-vector-model-mismatch`; a missing vector index falls back to BM25.
+
+Results return the domain, record ID, revision, `rrf` score, optional vector
+distance, title, a text snippet, a `stale` flag, and the full matched chunk text
+when `--include-text` is passed. The best matching subsection supplies the
+snippet and full text, but the result identity is the record and no section
+anchor is exposed. Stale chunks are returned flagged rather than silently
+omitted, so an edited record still appears until `index` or `search --refresh`
+runs. `N` is capped at sqlite-vec's 4096 KNN limit.
 Records in terminal states are excluded by default. `--terminal` also
 returns completed, cancelled, and removed records that remain indexed.
 Human-readable results include the repository key when `--all-repos` is used.
@@ -602,12 +637,12 @@ Human-readable results include the repository key when `--all-repos` is used.
 Search results are a discovery aid. A caller reads the exact record and revision
 through the normal domain commands before acting on it.
 
-When `--rerank` is passed, `[reranker]` must be configured. The vector scan
-retrieves up to `candidates` records, each represented by its best vector
-chunk. The reranker scores that chunk text against the query, and results are
-ordered by `relevance_score` descending before the `--limit` truncation. Without
-`--rerank`, results remain ordered by vector distance. The reranker must return
-exactly one score per submitted document; partial score sets are rejected.
+When `--rerank` is passed, `[reranker]` must be configured. The fused list is
+truncated to `candidates` records, the reranker scores each record's chosen
+chunk text against the query, and results are ordered by `relevance_score`
+descending before the `--limit` truncation. Without `--rerank`, results remain
+ordered by `rrf`. The reranker must return exactly one score per submitted
+document; partial score sets are rejected.
 
 ### sqlite-vec integration
 

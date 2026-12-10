@@ -247,8 +247,11 @@ pub struct SemanticSearchHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub section_id: Option<ChunkAnchorId>,
     pub revision: Revision,
-    /// L2 distance. Lower is closer.
-    pub distance: f32,
+    /// L2 vector distance. Lower is closer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance: Option<f32>,
+    /// Reciprocal-rank-fusion score. Higher is better.
+    pub rrf_score: f32,
     /// Second-stage reranker score. Higher scores are more relevant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rerank_score: Option<f32>,
