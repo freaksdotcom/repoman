@@ -188,7 +188,11 @@ impl SqliteStore {
         Ok(())
     }
 
-    fn repository_id(&self, repository: &RepositoryKey) -> Result<Option<i64>, SqliteStoreError> {
+    /// Returns the stored integer ID for a repository key, if registered.
+    pub fn repository_id(
+        &self,
+        repository: &RepositoryKey,
+    ) -> Result<Option<i64>, SqliteStoreError> {
         self.connection
             .query_row(
                 "SELECT repository_id FROM repositories WHERE repository_key = ?1",

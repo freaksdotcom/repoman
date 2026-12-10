@@ -623,16 +623,17 @@ If embedding configuration or the vector index is absent, search returns the
 BM25 list alone. A model/index mismatch still fails with
 `state-vector-model-mismatch`; a missing vector index falls back to BM25.
 
-Results return the domain, record ID, revision, `rrf` score, optional vector
-distance, title, a text snippet, a `stale` flag, and the full matched chunk text
-when `--include-text` is passed. The best matching subsection supplies the
-snippet and full text, but the result identity is the record and no section
-anchor is exposed. Stale chunks are returned flagged rather than silently
-omitted, so an edited record still appears until `index` or `search --refresh`
-runs. `N` is capped at sqlite-vec's 4096 KNN limit.
+Results return the repository ID and key, domain, record ID, revision, `rrf`
+score, optional vector distance, title, a text snippet, a `stale` flag, and the
+full matched chunk text when `--include-text` is passed. The best matching
+subsection supplies the snippet and full text, but the result identity is the
+record and no section anchor is exposed. Stale chunks are returned flagged
+rather than silently omitted, so an edited record still appears until `index` or
+`search --refresh` runs. `N` is capped at sqlite-vec's 4096 KNN limit.
 Records in terminal states are excluded by default. `--terminal` also
 returns completed, cancelled, and removed records that remain indexed.
-Human-readable results include the repository key when `--all-repos` is used.
+Human-readable results prefix the repository ID and key when `--all-repos` is
+used.
 
 Search results are a discovery aid. A caller reads the exact record and revision
 through the normal domain commands before acting on it.

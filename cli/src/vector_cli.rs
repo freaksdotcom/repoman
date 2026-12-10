@@ -188,6 +188,9 @@ pub fn run_search(
         });
     let mut candidates = Vec::new();
     for repository in &repositories {
+        let Some(repository_id) = store.repository_id(repository)? else {
+            continue;
+        };
         let text_hits = store.search_text(
             repository,
             &query_text,
@@ -201,6 +204,7 @@ pub fn run_search(
             Vec::new()
         };
         candidates.extend(fuse_hits(
+            repository_id,
             repository,
             text_hits,
             vector_hits,
@@ -252,6 +256,7 @@ struct FusedCandidate {
 }
 
 struct FusedHitInput<'a> {
+    repository_id: i64,
     repository: &'a RepositoryKey,
     domain: LinkDomain,
     record_id: String,
@@ -265,6 +270,7 @@ struct FusedHitInput<'a> {
 }
 
 fn fuse_hits(
+    repository_id: i64,
     repository: &RepositoryKey,
     text_hits: Vec<RawTextHit>,
     vector_hits: Vec<RawVectorHit>,
@@ -283,6 +289,7 @@ fn fuse_hits(
         add_fused(
             &mut fused,
             FusedHitInput {
+                repository_id,
                 repository,
                 domain,
                 record_id,
@@ -309,6 +316,7 @@ fn fuse_hits(
         add_fused(
             &mut fused,
             FusedHitInput {
+                repository_id,
                 repository,
                 domain,
                 record_id,
@@ -341,6 +349,7 @@ fn add_fused(map: &mut HashMap<(String, String), FusedCandidate>, input: FusedHi
             let snippet = snippet(&input.text);
             entry.insert(FusedCandidate {
                 hit: SemanticSearchHit {
+                    repository_id: input.repository_id,
                     repository: input.repository.clone(),
                     domain: input.domain,
                     record_id: input.record_id,
@@ -552,7 +561,7 @@ fn human_hits(hits: &[SemanticSearchHit], show_repository: bool) -> String {
             .map(|section| format!("/{}", section.as_str()))
             .unwrap_or_default();
         let repository = if show_repository {
-            format!("{}  ", hit.repository.as_str())
+            format!("id={} key={}  ", hit.repository_id, hit.repository.as_str())
         } else {
             String::new()
         };
@@ -606,6 +615,7 @@ mod tests {
     ) -> (SemanticSearchHit, String) {
         (
             SemanticSearchHit {
+                repository_id: 1,
                 repository: RepositoryKey::new("repo"),
                 domain: LinkDomain::Todo,
                 record_id: id.to_owned(),
@@ -665,7 +675,7 @@ mod tests {
             },
         ];
 
-        let mut fused = fuse_hits(&repository, text_hits, vector_hits, false);
+        let mut fused = fuse_hits(1, &repository, text_hits, vector_hits, false);
         sort_candidates(&mut fused);
         assert_eq!(fused[0].0.record_id, "a");
         assert_eq!(fused[0].0.distance, Some(0.1));
@@ -733,6 +743,6 @@ mod tests {
     #[test]
     fn all_repos_output_includes_the_repository() {
         let output = human_hits(&[candidate("match", 0.2, None).0], true);
-        assert!(output.starts_with("repo  "));
+        assert!(output.starts_with("id=1 key=repo  "));
     }
 }

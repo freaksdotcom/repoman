@@ -239,6 +239,9 @@ pub struct SemanticSearchQuery {
 /// One semantic-search result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SemanticSearchHit {
+    /// Stable numeric repository ID.
+    pub repository_id: i64,
+    /// Repository key at the time of the search.
     pub repository: RepositoryKey,
     pub domain: LinkDomain,
     pub record_id: String,
