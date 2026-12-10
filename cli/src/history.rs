@@ -5,14 +5,12 @@ use std::path::{Path, PathBuf};
 use anyhow::bail;
 use chrono::Utc;
 use clap::{Args, Subcommand};
-use repository_state_domain::{
-    LinkDomain, LinkId, PlanId, RecordRef, RepositoryKey, TodoId, TopicId,
-};
+use repository_state_domain::{PlanId, RepositoryKey, TodoId, TopicId};
 use repository_state_store_sqlite::{RecordHistoryEntry, SqliteStore};
 
 use crate::output::{format_history, write_stdout};
-use crate::record_ref::parse_record_ref;
-use crate::store::{open_existing, resolve_repository_key};
+use crate::record_ref::ReferenceTarget;
+use crate::store::{open_existing, resolve_reference, resolve_repository_key};
 
 /// History subcommands.
 #[derive(Debug, Args)]
@@ -33,7 +31,7 @@ pub enum HistoryCommand {
 /// Arguments for `history show`.
 #[derive(Debug, Args)]
 pub struct ShowArgs {
-    /// Record reference, such as todo:t1, context:c1, plan:p1, or link:LINK_ID.
+    /// Record reference, such as plan:p1, link:l1, or plan:REPOSITORY_KEY:p1.
     pub record: String,
 }
 
@@ -118,10 +116,9 @@ fn run_show(
     if all_repos {
         bail!("--all-repos cannot be used with history show");
     }
-    let record = parse_history_ref(&args.record)?;
+    let reference = resolve_reference(repo, &args.record)?;
     let (store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let entries = record_history(&store, &repository_key, &record)?;
+    let entries = record_history(&store, &reference.repository, &reference.target)?;
     if entries.is_empty() {
         bail!("record not found: {}", args.record);
     }
@@ -135,33 +132,22 @@ fn run_show(
 fn record_history(
     store: &SqliteStore,
     repository: &RepositoryKey,
-    record: &HistoryRef,
+    target: &ReferenceTarget,
 ) -> anyhow::Result<Vec<RecordHistoryEntry>> {
-    match record {
-        HistoryRef::Link(link_id) => Ok(store.link_history(repository, link_id)?),
-        HistoryRef::Record(record) => match record.domain {
-            LinkDomain::Todo => Ok(store.todo_history(repository, &TodoId::new(&record.id))?),
-            LinkDomain::Context => {
+    match target {
+        ReferenceTarget::Link(link_id) => Ok(store.link_history(repository, link_id)?),
+        ReferenceTarget::Record(record) => match record.domain {
+            repository_state_domain::LinkDomain::Todo => {
+                Ok(store.todo_history(repository, &TodoId::new(&record.id))?)
+            }
+            repository_state_domain::LinkDomain::Context => {
                 Ok(store.context_history(repository, &TopicId::new(&record.id))?)
             }
-            LinkDomain::Plan => Ok(store.plan_history(repository, &PlanId::new(&record.id))?),
+            repository_state_domain::LinkDomain::Plan => {
+                Ok(store.plan_history(repository, &PlanId::new(&record.id))?)
+            }
         },
     }
-}
-
-enum HistoryRef {
-    Record(RecordRef),
-    Link(LinkId),
-}
-
-fn parse_history_ref(value: &str) -> anyhow::Result<HistoryRef> {
-    if let Some(id) = value.strip_prefix("link:") {
-        if id.is_empty() {
-            bail!("link ref ID must be non-empty");
-        }
-        return Ok(HistoryRef::Link(LinkId::new(id)));
-    }
-    Ok(HistoryRef::Record(parse_record_ref(value)?))
 }
 
 #[cfg(test)]
@@ -170,6 +156,8 @@ mod tests {
     use chrono::{DateTime, Utc};
     use repository_state_domain::{ContextTopic, Link, LinkType, Plan, RecordRef, Todo};
     use repository_state_store::RecordStore;
+
+    use crate::record_ref::parse_record_ref;
 
     fn at(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(seconds, 0).expect("valid timestamp")
@@ -222,12 +210,16 @@ mod tests {
             link_ref.clone(),
         ];
         for reference in references {
-            let record = parse_history_ref(&reference).unwrap();
-            let history = record_history(&store, &repository, &record).unwrap();
+            let record = parse_record_ref(&reference).unwrap();
+            let history = record_history(&store, &repository, &record.target).unwrap();
             assert_eq!(history.len(), 1, "{reference}");
         }
-        let link_history =
-            record_history(&store, &repository, &parse_history_ref(&link_ref).unwrap()).unwrap();
+        let link_history = record_history(
+            &store,
+            &repository,
+            &parse_record_ref(&link_ref).unwrap().target,
+        )
+        .unwrap();
         assert!(
             link_history[0]
                 .title

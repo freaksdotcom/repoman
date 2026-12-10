@@ -18,7 +18,8 @@ use repository_state_store_sqlite::{SqliteStore, diagnostics};
 use serde::{Deserialize, Serialize};
 
 use crate::output::{format_history, write_stdout};
-use crate::store::{open_existing, resolve_repository_key};
+use crate::record_ref::ReferenceKind;
+use crate::store::{open_existing, resolve_record_target, resolve_repository_key};
 
 const RECOMMENDED_CONTENT_BYTES: usize = 32 * 1024; // 32 KiB
 const HEADINGLESS_WARNING_BYTES: usize = 4 * 1024; // 4 KiB
@@ -211,14 +212,9 @@ fn run_read(
         bail!("--section requires exactly one context topic");
     }
     let (store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
+    let (repository_key, topic_ids) = resolve_topic_targets(repo, &args.topic_id)?;
     if let Some(section_id) = args.section.as_deref() {
-        let topic = load_topic(
-            &store,
-            &repository_key,
-            &args.topic_id[0],
-            args.include_removed,
-        )?;
+        let topic = load_topic(&store, &repository_key, &topic_ids[0], args.include_removed)?;
         let section_id = SectionId::new(section_id);
         let (section, depth) = find_section_with_depth(topic.sections(), &section_id, 0)
             .ok_or_else(|| anyhow!("context section not found: {}:{}", topic.id(), section_id))?;
@@ -237,8 +233,7 @@ fn run_read(
         return Ok(());
     }
 
-    let topics = args
-        .topic_id
+    let topics = topic_ids
         .iter()
         .map(|topic_id| load_topic(&store, &repository_key, topic_id, args.include_removed))
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -259,6 +254,29 @@ fn run_read(
     Ok(())
 }
 
+fn resolve_topic_targets(
+    repo: Option<PathBuf>,
+    values: &[String],
+) -> anyhow::Result<(RepositoryKey, Vec<String>)> {
+    let mut repository = None;
+    let mut ids = Vec::with_capacity(values.len());
+    for value in values {
+        let (target, id) = resolve_record_target(repo.clone(), value, ReferenceKind::Context)?;
+        if let Some(existing) = &repository {
+            if existing != &target {
+                bail!("context IDs resolve to different repositories; read them separately");
+            }
+        } else {
+            repository = Some(target);
+        }
+        ids.push(id);
+    }
+    Ok((
+        repository.ok_or_else(|| anyhow!("at least one context topic ID is required"))?,
+        ids,
+    ))
+}
+
 fn run_inspect(
     repo: Option<PathBuf>,
     db: Option<PathBuf>,
@@ -269,13 +287,9 @@ fn run_inspect(
         bail!("--all-repos cannot be used with context inspect");
     }
     let (store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let topic = load_topic(
-        &store,
-        &repository_key,
-        &args.topic_id,
-        args.include_removed,
-    )?;
+    let (repository_key, topic_id) =
+        resolve_record_target(repo, &args.topic_id, ReferenceKind::Context)?;
+    let topic = load_topic(&store, &repository_key, &topic_id, args.include_removed)?;
     let value = topic_json(&store, &repository_key, &topic)?;
     write_stdout(&serde_json::to_string_pretty(&value)?)
 }
@@ -291,13 +305,9 @@ fn run_sections(
         bail!("--all-repos cannot be used with context sections");
     }
     let (store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let topic = load_topic(
-        &store,
-        &repository_key,
-        &args.topic_id,
-        args.include_removed,
-    )?;
+    let (repository_key, topic_id) =
+        resolve_record_target(repo, &args.topic_id, ReferenceKind::Context)?;
+    let topic = load_topic(&store, &repository_key, &topic_id, args.include_removed)?;
     let headings = catalog_headings(topic.sections());
     if json {
         write_stdout(&serde_json::to_string_pretty(&headings)?)?;
@@ -342,15 +352,16 @@ fn run_edit(
     if all_repos {
         bail!("--all-repos cannot be used with context edit");
     }
-    validate_topic_id(&args.topic_id)?;
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let current = load_topic(&store, &repository_key, &args.topic_id, false)?;
+    let (repository_key, topic_id) =
+        resolve_record_target(repo, &args.topic_id, ReferenceKind::Context)?;
+    validate_topic_id(&topic_id)?;
+    let current = load_topic(&store, &repository_key, &topic_id, false)?;
     let document = read_document(&args.file)?;
     let mut topic = current.clone();
-    apply_document(&mut topic, &args.topic_id, document)?;
+    apply_document(&mut topic, &topic_id, document)?;
     if topic == current {
-        bail!("context topic is unchanged: {}", args.topic_id);
+        bail!("context topic is unchanged: {topic_id}");
     }
     let revision = current.meta().revision();
     topic.touch(Utc::now());
@@ -369,7 +380,10 @@ fn run_remove(
         bail!("--all-repos cannot be used with context remove");
     }
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
+    let (repository_key, topic_id) =
+        resolve_record_target(repo, &args.topic_id, ReferenceKind::Context)?;
+    let mut args = args;
+    args.topic_id = topic_id;
     let topic = remove_context(&mut store, &repository_key, &args)?;
     write_topic_result(&store, &repository_key, &topic, json, "removed")
 }
@@ -403,8 +417,9 @@ fn run_restore(
         bail!("--all-repos cannot be used with context restore");
     }
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let topic = restore_context(&mut store, &repository_key, &args.topic_id)?;
+    let (repository_key, topic_id) =
+        resolve_record_target(repo, &args.topic_id, ReferenceKind::Context)?;
+    let topic = restore_context(&mut store, &repository_key, &topic_id)?;
     write_topic_result(&store, &repository_key, &topic, json, "restored")
 }
 
@@ -436,12 +451,13 @@ fn run_history(
     if all_repos {
         bail!("--all-repos cannot be used with context history");
     }
-    validate_topic_id(&args.topic_id)?;
+    let (repository_key, topic_id) =
+        resolve_record_target(repo, &args.topic_id, ReferenceKind::Context)?;
+    validate_topic_id(&topic_id)?;
     let (store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let entries = store.context_history(&repository_key, &TopicId::new(&args.topic_id))?;
+    let entries = store.context_history(&repository_key, &TopicId::new(&topic_id))?;
     if entries.is_empty() {
-        bail!("context topic not found: {}", args.topic_id);
+        bail!("context topic not found: {}", topic_id);
     }
     if json {
         write_stdout(&serde_json::to_string_pretty(&entries)?)

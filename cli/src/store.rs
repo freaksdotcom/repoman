@@ -7,6 +7,9 @@ use repository_state_domain::RepositoryKey;
 use repository_state_store_sqlite::SqliteStore;
 
 use crate::config;
+use crate::record_ref::{
+    QualifiedReference, ReferenceKind, ReferenceTarget, ResolvedReference, parse_record_ref,
+};
 use crate::repository;
 
 /// Repository key and shared checkout path selected for a CLI invocation.
@@ -62,4 +65,71 @@ pub fn resolve_repository(repo: Option<PathBuf>) -> anyhow::Result<ResolvedRepos
 /// Resolves only the repository key for a CLI invocation.
 pub fn resolve_repository_key(repo: Option<PathBuf>) -> anyhow::Result<RepositoryKey> {
     Ok(resolve_repository(repo)?.key)
+}
+
+/// Resolves the repository named by a parsed reference, or the selected repository.
+pub fn resolve_reference_repository(
+    repo: Option<PathBuf>,
+    reference: &QualifiedReference,
+) -> anyhow::Result<RepositoryKey> {
+    if let Some(key) = &reference.repository {
+        if let Some(path) = repo {
+            let selected = resolve_repository_key(Some(path))?;
+            if &selected != key {
+                bail!(
+                    "--repo selects {} but the reference names {}",
+                    selected.as_str(),
+                    key.as_str()
+                );
+            }
+        }
+        return Ok(key.clone());
+    }
+    resolve_repository_key(repo)
+}
+
+/// Resolves a record reference to its repository and typed target.
+pub fn resolve_reference(repo: Option<PathBuf>, value: &str) -> anyhow::Result<ResolvedReference> {
+    let reference = parse_record_ref(value)?;
+    let repository = resolve_reference_repository(repo, &reference)?;
+    Ok(ResolvedReference {
+        repository,
+        target: reference.target,
+    })
+}
+
+/// Resolves one record reference to its repository and bare ID.
+pub fn resolve_record_target(
+    repo: Option<PathBuf>,
+    value: &str,
+    expected: ReferenceKind,
+) -> anyhow::Result<(RepositoryKey, String)> {
+    let expected_domain = expected
+        .domain()
+        .ok_or_else(|| anyhow!("link references are not valid here"))?;
+    let reference = resolve_reference(repo, value)?;
+    match reference.target {
+        ReferenceTarget::Record(record) if record.domain == expected_domain => {
+            Ok((reference.repository, record.id))
+        }
+        target => bail!(
+            "expected a {} reference, got {}",
+            expected.as_str(),
+            target.kind().as_str()
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qualified_references_resolve_without_a_working_directory() {
+        let (repository, id) =
+            resolve_record_target(None, "plan:abc123:p1", ReferenceKind::Plan).unwrap();
+        assert_eq!(repository.as_str(), "abc123");
+        assert_eq!(id, "p1");
+        assert!(resolve_record_target(None, "todo:abc123:p1", ReferenceKind::Plan).is_err());
+    }
 }

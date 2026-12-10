@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use anyhow::bail;
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
 use repository_state_domain::{Link, RecordInfo, RecordRef, RepositoryKey, Status};
@@ -11,8 +12,8 @@ use repository_state_store_sqlite::{SqliteStore, diagnostics};
 use serde::Serialize;
 
 use crate::output::write_stdout;
-use crate::record_ref::parse_record_ref;
-use crate::store::{open_existing, resolve_repository_key};
+use crate::record_ref::{ReferenceTarget, parse_record_ref};
+use crate::store::{open_existing, resolve_reference_repository, resolve_repository_key};
 
 /// Link subcommands.
 #[derive(Debug, Args)]
@@ -34,7 +35,7 @@ pub struct ListArgs {
     /// Include removed links.
     #[arg(long)]
     pub include_removed: bool,
-    /// Record reference, such as plan:p1, todo:t1, or context:c1.
+    /// Record reference, such as plan:p1 or plan:REPOSITORY_KEY:p1.
     #[arg(long, value_name = "REF")]
     pub record: Option<String>,
     /// Direction relative to --record.
@@ -78,16 +79,37 @@ fn run_list(
     all_repos: bool,
     args: ListArgs,
 ) -> anyhow::Result<()> {
-    let record = args.record.as_deref().map(parse_record_ref).transpose()?;
+    let reference = args.record.as_deref().map(parse_record_ref).transpose()?;
+    let record = match reference.as_ref().map(|reference| &reference.target) {
+        Some(ReferenceTarget::Record(record)) => Some(record),
+        Some(ReferenceTarget::Link(_)) => bail!("links list does not accept link references"),
+        None => None,
+    };
+    let repository_key = if let Some(reference) = &reference
+        && reference.repository.is_some()
+    {
+        if all_repos {
+            bail!("--all-repos cannot be combined with a qualified record reference");
+        }
+        Some(resolve_reference_repository(repo.clone(), reference)?)
+    } else {
+        None
+    };
     let direction = args.direction.unwrap_or(Direction::Both);
     let (store, database_path) = open_existing(db)?;
+    let selection = if let Some(repository_key) = repository_key.as_ref() {
+        RepositorySelection::Key(repository_key)
+    } else if all_repos {
+        RepositorySelection::All
+    } else {
+        RepositorySelection::Selected(repo)
+    };
     let entries = load_entries(
         &store,
         &database_path,
-        repo,
-        all_repos,
+        selection,
         args.include_removed,
-        record.as_ref(),
+        record,
         direction,
     )?;
     let entries = sort_entries(entries);
@@ -99,11 +121,16 @@ fn run_list(
     Ok(())
 }
 
+enum RepositorySelection<'a> {
+    Key(&'a RepositoryKey),
+    All,
+    Selected(Option<PathBuf>),
+}
+
 fn load_entries(
     store: &SqliteStore,
     database_path: &Path,
-    repo: Option<PathBuf>,
-    all_repos: bool,
+    selection: RepositorySelection<'_>,
     include_removed: bool,
     record: Option<&RecordRef>,
     direction: Direction,
@@ -112,33 +139,46 @@ fn load_entries(
         include_removed,
         ..RecordFilter::default()
     };
-    if all_repos {
-        let diagnostics = diagnostics::diagnose(database_path)?;
-        let mut entries = Vec::new();
-        for repository in diagnostics.repositories {
-            let repository_key = RepositoryKey::new(repository.repository_key);
-            for link in store.links(&repository_key, &filter)? {
-                if !matches_record(&link, record, direction) {
-                    continue;
+    match selection {
+        RepositorySelection::Key(repository_key) => Ok(store
+            .links(repository_key, &filter)?
+            .into_iter()
+            .filter(|link| matches_record(link, record, direction))
+            .map(|link| Entry {
+                repository_key: repository_key.clone(),
+                link,
+            })
+            .collect()),
+        RepositorySelection::All => {
+            let diagnostics = diagnostics::diagnose(database_path)?;
+            let mut entries = Vec::new();
+            for repository in diagnostics.repositories {
+                let repository_key = RepositoryKey::new(repository.repository_key);
+                for link in store.links(&repository_key, &filter)? {
+                    if !matches_record(&link, record, direction) {
+                        continue;
+                    }
+                    entries.push(Entry {
+                        repository_key: repository_key.clone(),
+                        link,
+                    });
                 }
-                entries.push(Entry {
+            }
+            Ok(entries)
+        }
+        RepositorySelection::Selected(repo) => {
+            let repository_key = resolve_repository_key(repo)?;
+            Ok(store
+                .links(&repository_key, &filter)?
+                .into_iter()
+                .filter(|link| matches_record(link, record, direction))
+                .map(|link| Entry {
                     repository_key: repository_key.clone(),
                     link,
-                });
-            }
+                })
+                .collect())
         }
-        return Ok(entries);
     }
-    let repository_key = resolve_repository_key(repo)?;
-    Ok(store
-        .links(&repository_key, &filter)?
-        .into_iter()
-        .filter(|link| matches_record(link, record, direction))
-        .map(|link| Entry {
-            repository_key: repository_key.clone(),
-            link,
-        })
-        .collect())
 }
 
 fn matches_record(link: &Link, record: Option<&RecordRef>, direction: Direction) -> bool {
@@ -290,12 +330,20 @@ mod tests {
     #[test]
     fn record_ref_parser_accepts_known_kinds() {
         assert_eq!(
-            parse_record_ref("plan:p1").unwrap(),
-            RecordRef::plan(&PlanId::new("p1"))
+            parse_record_ref("plan:p1").unwrap().target,
+            ReferenceTarget::Record(RecordRef::plan(&PlanId::new("p1")))
         );
         assert_eq!(
-            parse_record_ref("todo:t1").unwrap(),
-            RecordRef::todo(&TodoId::new("t1"))
+            parse_record_ref("todo:t1").unwrap().target,
+            ReferenceTarget::Record(RecordRef::todo(&TodoId::new("t1")))
+        );
+        assert_eq!(
+            parse_record_ref("plan:abc123:p1")
+                .unwrap()
+                .repository
+                .unwrap()
+                .as_str(),
+            "abc123"
         );
         assert!(parse_record_ref("unknown:id").is_err());
         assert!(parse_record_ref("plan:").is_err());

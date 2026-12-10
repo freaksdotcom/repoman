@@ -16,7 +16,8 @@ use repository_state_store_sqlite::{SqliteStore, diagnostics};
 use serde::Serialize;
 
 use crate::output::{format_history, write_stdout};
-use crate::store::{open_existing, resolve_repository_key};
+use crate::record_ref::ReferenceKind;
+use crate::store::{open_existing, resolve_record_target, resolve_repository_key};
 
 const STATUS_VALUES: &str = "draft, open, active, blocked, completed, cancelled, removed, all";
 
@@ -206,6 +207,32 @@ pub enum StepCommand {
     Skip(StepCompleteArgs),
 }
 
+impl StepCommand {
+    fn plan_id(&self) -> &str {
+        match self {
+            Self::Add(args) => &args.plan_id,
+            Self::Edit(args) => &args.plan_id,
+            Self::Remove(args) => &args.plan_id,
+            Self::Reorder(args) => &args.plan_id,
+            Self::Start(args) => &args.plan_id,
+            Self::Complete(args) => &args.plan_id,
+            Self::Skip(args) => &args.plan_id,
+        }
+    }
+
+    fn plan_id_mut(&mut self) -> &mut String {
+        match self {
+            Self::Add(args) => &mut args.plan_id,
+            Self::Edit(args) => &mut args.plan_id,
+            Self::Remove(args) => &mut args.plan_id,
+            Self::Reorder(args) => &mut args.plan_id,
+            Self::Start(args) => &mut args.plan_id,
+            Self::Complete(args) => &mut args.plan_id,
+            Self::Skip(args) => &mut args.plan_id,
+        }
+    }
+}
+
 /// Arguments for `plans step add`.
 #[derive(Debug, Args)]
 pub struct StepAddArgs {
@@ -349,8 +376,9 @@ fn run_read(
         bail!("--all-repos cannot be used with an exact plan read");
     }
     let (store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let plan = load_plan(&store, &repository_key, &args.plan_id, args.include_removed)?;
+    let (repository_key, plan_id) =
+        resolve_record_target(repo, &args.plan_id, ReferenceKind::Plan)?;
+    let plan = load_plan(&store, &repository_key, &plan_id, args.include_removed)?;
     let links = store.links_from(&repository_key, &RecordRef::plan(plan.id()))?;
     if json {
         write_stdout(&serde_json::to_string_pretty(&plan_record(
@@ -380,7 +408,10 @@ fn run_edit(
     args: PlanEditArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
+    let (repository_key, plan_id) =
+        resolve_record_target(repo, &args.plan_id, ReferenceKind::Plan)?;
+    let mut args = args;
+    args.plan_id = plan_id;
     let plan = edit_plan(&mut store, &repository_key, args)?;
     write_plan_result(&store, &repository_key, &plan, json, "edited")
 }
@@ -392,8 +423,9 @@ fn run_start(
     args: PlanEventArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let plan = start_plan(&mut store, &repository_key, &args.plan_id)?;
+    let (repository_key, plan_id) =
+        resolve_record_target(repo, &args.plan_id, ReferenceKind::Plan)?;
+    let plan = start_plan(&mut store, &repository_key, &plan_id)?;
     write_plan_result(&store, &repository_key, &plan, json, "started")
 }
 
@@ -404,7 +436,10 @@ fn run_block(
     args: PlanBlockArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
+    let (repository_key, plan_id) =
+        resolve_record_target(repo, &args.plan_id, ReferenceKind::Plan)?;
+    let mut args = args;
+    args.plan_id = plan_id;
     let plan = block_plan(&mut store, &repository_key, &args)?;
     write_plan_result(&store, &repository_key, &plan, json, "blocked")
 }
@@ -416,8 +451,9 @@ fn run_resume(
     args: PlanEventArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let plan = resume_plan(&mut store, &repository_key, &args.plan_id)?;
+    let (repository_key, plan_id) =
+        resolve_record_target(repo, &args.plan_id, ReferenceKind::Plan)?;
+    let plan = resume_plan(&mut store, &repository_key, &plan_id)?;
     write_plan_result(&store, &repository_key, &plan, json, "resumed")
 }
 
@@ -428,7 +464,10 @@ fn run_cancel(
     args: PlanCancelArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
+    let (repository_key, plan_id) =
+        resolve_record_target(repo, &args.plan_id, ReferenceKind::Plan)?;
+    let mut args = args;
+    args.plan_id = plan_id;
     let plan = cancel_plan(&mut store, &repository_key, &args)?;
     write_plan_result(&store, &repository_key, &plan, json, "cancelled")
 }
@@ -440,7 +479,10 @@ fn run_complete(
     args: PlanCompleteArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
+    let (repository_key, plan_id) =
+        resolve_record_target(repo, &args.plan_id, ReferenceKind::Plan)?;
+    let mut args = args;
+    args.plan_id = plan_id;
     let plan = complete_plan(&mut store, &repository_key, &args)?;
     write_plan_result(&store, &repository_key, &plan, json, "completed")
 }
@@ -452,8 +494,9 @@ fn run_restore(
     args: PlanEventArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let plan = restore_plan(&mut store, &repository_key, &args.plan_id)?;
+    let (repository_key, plan_id) =
+        resolve_record_target(repo, &args.plan_id, ReferenceKind::Plan)?;
+    let plan = restore_plan(&mut store, &repository_key, &plan_id)?;
     write_plan_result(&store, &repository_key, &plan, json, "restored")
 }
 
@@ -463,12 +506,13 @@ fn run_history(
     json: bool,
     args: PlanEventArgs,
 ) -> anyhow::Result<()> {
-    validate_plan_id(&args.plan_id)?;
+    let (repository_key, plan_id) =
+        resolve_record_target(repo, &args.plan_id, ReferenceKind::Plan)?;
+    validate_plan_id(&plan_id)?;
     let (store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let entries = store.plan_history(&repository_key, &PlanId::new(&args.plan_id))?;
+    let entries = store.plan_history(&repository_key, &PlanId::new(&plan_id))?;
     if entries.is_empty() {
-        bail!("plan not found: {}", args.plan_id);
+        bail!("plan not found: {}", plan_id);
     }
     if json {
         write_stdout(&serde_json::to_string_pretty(&entries)?)
@@ -744,7 +788,10 @@ fn run_remove(
     args: RemoveArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
+    let (repository_key, plan_id) =
+        resolve_record_target(repo, &args.plan_id, ReferenceKind::Plan)?;
+    let mut args = args;
+    args.plan_id = plan_id;
     let plan = remove_plan(&mut store, &repository_key, &args)?;
     write_plan_result(&store, &repository_key, &plan, json, "removed")
 }
@@ -794,8 +841,11 @@ fn run_step(
     if all_repos {
         bail!("--all-repos cannot be used with plans step");
     }
+    let mut args = args;
+    let plan_arg = args.command.plan_id().to_owned();
+    let (repository_key, plan_id) = resolve_record_target(repo, &plan_arg, ReferenceKind::Plan)?;
+    *args.command.plan_id_mut() = plan_id;
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
     let (plan, action, step_id) = match args.command {
         StepCommand::Add(args) => {
             let step_id = args.step_id.clone();

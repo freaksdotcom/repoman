@@ -840,6 +840,13 @@ current directory. `--db` selects the database path and defaults to the
 configured state path. `--all-repos` is a global flag honored by read commands;
 writes reject it. Mutations accept `--expected-revision` and `--request-id`.
 
+Commands that address one existing record accept either `ID` or
+`KIND:REPOSITORY_KEY:ID`. A bare ID uses `--repo` or the current directory. A
+qualified reference selects its repository and is rejected when it conflicts
+with an explicitly supplied `--repo`. Creation commands remain repository
+scoped. Commands that accept multiple IDs require those IDs to resolve to one
+repository.
+
 ```text
 repository-state diag [--repo PATH] [--db PATH] [--json]
 repository-state repository list [--json]
@@ -939,7 +946,7 @@ fails with `state-store-uninitialized` when the database is absent.
 - Every revision is retained indefinitely by default. The tool never prunes
   history automatically.
 - `history show RECORD` lists revisions, timestamps, and actions. References
-  use `todo:ID`, `context:ID`, `plan:ID`, or `link:ID`.
+  use `KIND:ID` or `KIND:REPOSITORY_KEY:ID` for todo, context, plan, or link.
 - `history prune --keep N --yes` keeps the latest N revisions per record. It
   never removes the current revision and requires the `--yes` confirmation.
 - `history prune` creates a timestamped backup next to the database before

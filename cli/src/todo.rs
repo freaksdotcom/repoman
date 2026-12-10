@@ -14,7 +14,8 @@ use repository_state_store_sqlite::{SqliteStore, diagnostics};
 use serde::Serialize;
 
 use crate::output::{format_history, write_stdout};
-use crate::store::{open_existing, resolve_repository_key};
+use crate::record_ref::ReferenceKind;
+use crate::store::{open_existing, resolve_record_target, resolve_repository_key};
 
 const STATUS_VALUES: &str = "draft, open, active, blocked, completed, cancelled, removed, all";
 
@@ -291,7 +292,10 @@ fn run_edit(
     args: EditArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
+    let (repository_key, task_id) =
+        resolve_record_target(repo, &args.task_id, ReferenceKind::Todo)?;
+    let mut args = args;
+    args.task_id = task_id;
     let todo = edit_todo(&mut store, &repository_key, args)?;
     if json {
         write_stdout(&serde_json::to_string_pretty(&todo_record(&todo, None))?)?;
@@ -308,7 +312,10 @@ fn run_claim(
     args: ClaimArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
+    let (repository_key, task_id) =
+        resolve_record_target(repo, &args.task_id, ReferenceKind::Todo)?;
+    let mut args = args;
+    args.task_id = task_id;
     let todo = claim_todo(&mut store, &repository_key, args)?;
     if json {
         write_stdout(&serde_json::to_string_pretty(&todo_record(&todo, None))?)?;
@@ -325,11 +332,12 @@ fn run_block(
     args: BlockArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
+    let (repository_key, task_id) =
+        resolve_record_target(repo, &args.task_id, ReferenceKind::Todo)?;
     let BlockArgs {
-        task_id,
         reason,
         review_after,
+        ..
     } = args;
     let review_after = review_after
         .as_deref()
@@ -357,8 +365,9 @@ fn run_resume(
     args: TaskArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let todo = resume_todo(&mut store, &repository_key, &args.task_id)?;
+    let (repository_key, task_id) =
+        resolve_record_target(repo, &args.task_id, ReferenceKind::Todo)?;
+    let todo = resume_todo(&mut store, &repository_key, &task_id)?;
     write_todo_result(&todo, json, "resumed")
 }
 
@@ -369,13 +378,9 @@ fn run_complete(
     args: CompleteArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let todo = complete_todo(
-        &mut store,
-        &repository_key,
-        &args.task_id,
-        &args.verification,
-    )?;
+    let (repository_key, task_id) =
+        resolve_record_target(repo, &args.task_id, ReferenceKind::Todo)?;
+    let todo = complete_todo(&mut store, &repository_key, &task_id, &args.verification)?;
     write_todo_result(&todo, json, "completed")
 }
 
@@ -386,8 +391,9 @@ fn run_reopen(
     args: TaskArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let todo = reopen_todo(&mut store, &repository_key, &args.task_id)?;
+    let (repository_key, task_id) =
+        resolve_record_target(repo, &args.task_id, ReferenceKind::Todo)?;
+    let todo = reopen_todo(&mut store, &repository_key, &task_id)?;
     write_todo_result(&todo, json, "reopened")
 }
 
@@ -398,7 +404,10 @@ fn run_remove(
     args: RemoveArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
+    let (repository_key, task_id) =
+        resolve_record_target(repo, &args.task_id, ReferenceKind::Todo)?;
+    let mut args = args;
+    args.task_id = task_id;
     let todo = remove_todo(&mut store, &repository_key, &args)?;
     write_todo_result(&todo, json, "removed")
 }
@@ -410,8 +419,9 @@ fn run_restore(
     args: TaskArgs,
 ) -> anyhow::Result<()> {
     let (mut store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let todo = restore_todo(&mut store, &repository_key, &args.task_id)?;
+    let (repository_key, task_id) =
+        resolve_record_target(repo, &args.task_id, ReferenceKind::Todo)?;
+    let todo = restore_todo(&mut store, &repository_key, &task_id)?;
     write_todo_result(&todo, json, "restored")
 }
 
@@ -425,12 +435,13 @@ fn run_history(
     if all_repos {
         bail!("--all-repos cannot be used with todo history");
     }
-    validate_id(&args.task_id, "task ID")?;
+    let (repository_key, task_id) =
+        resolve_record_target(repo, &args.task_id, ReferenceKind::Todo)?;
+    validate_id(&task_id, "task ID")?;
     let (store, _) = open_existing(db)?;
-    let repository_key = resolve_repository_key(repo)?;
-    let entries = store.todo_history(&repository_key, &TodoId::new(&args.task_id))?;
+    let entries = store.todo_history(&repository_key, &TodoId::new(&task_id))?;
     if entries.is_empty() {
-        bail!("task not found: {}", args.task_id);
+        bail!("task not found: {}", task_id);
     }
     if json {
         write_stdout(&serde_json::to_string_pretty(&entries)?)
@@ -788,9 +799,9 @@ fn read_exact(
     if args.owner.is_some() || args.limit.is_some() {
         bail!("list controls cannot be used with an exact task read");
     }
-    let repository_key = resolve_repository_key(repo)?;
+    let (repository_key, task_id) = resolve_record_target(repo, task_id, ReferenceKind::Todo)?;
     let todo = store
-        .todo(&repository_key, &TodoId::new(task_id))?
+        .todo(&repository_key, &TodoId::new(&task_id))?
         .ok_or_else(|| anyhow!("task not found: {task_id}"))?;
     if !args.include_archived && todo.status().is_removed() {
         bail!("task not found: {task_id}");
