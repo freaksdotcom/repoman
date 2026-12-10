@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use anyhow::bail;
 use chrono::Utc;
 use clap::{Args, Subcommand};
-use repository_state_domain::{LinkDomain, PlanId, RecordRef, RepositoryKey, TodoId, TopicId};
+use repository_state_domain::{
+    LinkDomain, LinkId, PlanId, RecordRef, RepositoryKey, TodoId, TopicId,
+};
 use repository_state_store_sqlite::{RecordHistoryEntry, SqliteStore};
 
 use crate::output::{format_history, write_stdout};
@@ -31,7 +33,7 @@ pub enum HistoryCommand {
 /// Arguments for `history show`.
 #[derive(Debug, Args)]
 pub struct ShowArgs {
-    /// Record reference, such as todo:t1, context:c1, or plan:p1.
+    /// Record reference, such as todo:t1, context:c1, plan:p1, or link:LINK_ID.
     pub record: String,
 }
 
@@ -116,7 +118,7 @@ fn run_show(
     if all_repos {
         bail!("--all-repos cannot be used with history show");
     }
-    let record = parse_record_ref(&args.record)?;
+    let record = parse_history_ref(&args.record)?;
     let (store, _) = open_existing(db)?;
     let repository_key = resolve_repository_key(repo)?;
     let entries = record_history(&store, &repository_key, &record)?;
@@ -133,20 +135,40 @@ fn run_show(
 fn record_history(
     store: &SqliteStore,
     repository: &RepositoryKey,
-    record: &RecordRef,
+    record: &HistoryRef,
 ) -> anyhow::Result<Vec<RecordHistoryEntry>> {
-    match record.domain {
-        LinkDomain::Todo => Ok(store.todo_history(repository, &TodoId::new(&record.id))?),
-        LinkDomain::Context => Ok(store.context_history(repository, &TopicId::new(&record.id))?),
-        LinkDomain::Plan => Ok(store.plan_history(repository, &PlanId::new(&record.id))?),
+    match record {
+        HistoryRef::Link(link_id) => Ok(store.link_history(repository, link_id)?),
+        HistoryRef::Record(record) => match record.domain {
+            LinkDomain::Todo => Ok(store.todo_history(repository, &TodoId::new(&record.id))?),
+            LinkDomain::Context => {
+                Ok(store.context_history(repository, &TopicId::new(&record.id))?)
+            }
+            LinkDomain::Plan => Ok(store.plan_history(repository, &PlanId::new(&record.id))?),
+        },
     }
+}
+
+enum HistoryRef {
+    Record(RecordRef),
+    Link(LinkId),
+}
+
+fn parse_history_ref(value: &str) -> anyhow::Result<HistoryRef> {
+    if let Some(id) = value.strip_prefix("link:") {
+        if id.is_empty() {
+            bail!("link ref ID must be non-empty");
+        }
+        return Ok(HistoryRef::Link(LinkId::new(id)));
+    }
+    Ok(HistoryRef::Record(parse_record_ref(value)?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::{DateTime, Utc};
-    use repository_state_domain::{ContextTopic, Plan, Todo};
+    use repository_state_domain::{ContextTopic, Link, LinkType, Plan, RecordRef, Todo};
     use repository_state_store::RecordStore;
 
     fn at(seconds: i64) -> DateTime<Utc> {
@@ -178,11 +200,38 @@ mod tests {
                 None,
             )
             .unwrap();
+        let link = store
+            .save_link(
+                &repository,
+                Link::new(
+                    &repository,
+                    RecordRef::todo(&TodoId::new("t1")),
+                    RecordRef::plan(&PlanId::new("p1")),
+                    LinkType::References,
+                    at(0),
+                ),
+                None,
+            )
+            .unwrap();
 
-        for reference in ["todo:t1", "context:c1", "plan:p1"] {
-            let record = parse_record_ref(reference).unwrap();
+        let link_ref = format!("link:{}", link.link_id());
+        let references = [
+            "todo:t1".to_owned(),
+            "context:c1".to_owned(),
+            "plan:p1".to_owned(),
+            link_ref.clone(),
+        ];
+        for reference in references {
+            let record = parse_history_ref(&reference).unwrap();
             let history = record_history(&store, &repository, &record).unwrap();
             assert_eq!(history.len(), 1, "{reference}");
         }
+        let link_history =
+            record_history(&store, &repository, &parse_history_ref(&link_ref).unwrap()).unwrap();
+        assert!(
+            link_history[0]
+                .title
+                .contains("references todo:t1 -> plan:p1")
+        );
     }
 }

@@ -902,7 +902,8 @@ fails with `state-store-uninitialized` when the database is absent.
 - Snapshot history is the edit history. No separate audit table is required.
 - Every revision is retained indefinitely by default. The tool never prunes
   history automatically.
-- `history show RECORD` lists revisions, timestamps, and actions.
+- `history show RECORD` lists revisions, timestamps, and actions. References
+  use `todo:ID`, `context:ID`, `plan:ID`, or `link:ID`.
 - `history prune --keep N --yes` keeps the latest N revisions per record. It
   never removes the current revision and requires the `--yes` confirmation.
 - `history prune` creates a timestamped backup next to the database before

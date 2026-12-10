@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use repository_state_domain::{
-    ChangeAction, PlanId, RepositoryKey, Revision, TerminalReason, TodoId, TopicId,
+    ChangeAction, LinkId, PlanId, RepositoryKey, Revision, TerminalReason, TodoId, TopicId,
 };
 use rusqlite::{TransactionBehavior, params};
 use serde::Serialize;
@@ -22,7 +22,7 @@ pub struct RecordHistoryEntry {
     pub status: String,
     /// Terminal reason, when the revision is terminal.
     pub terminal_reason: Option<TerminalReason>,
-    /// Time the topic was created.
+    /// Time the record was created.
     pub created_at: DateTime<Utc>,
     /// Last update timestamp for the revision.
     pub updated_at: DateTime<Utc>,
@@ -48,6 +48,7 @@ impl SqliteStore {
             "context",
             repository,
             topic_id.as_str(),
+            "s.title",
         )
     }
 
@@ -66,6 +67,7 @@ impl SqliteStore {
             "todo",
             repository,
             task_id.as_str(),
+            "s.title",
         )
     }
 
@@ -84,6 +86,27 @@ impl SqliteStore {
             "plan",
             repository,
             plan_id.as_str(),
+            "s.title",
+        )
+    }
+
+    /// Returns a link's revisions, newest first.
+    ///
+    /// The history includes removed and terminal snapshots. Unknown links return
+    /// an empty list.
+    pub fn link_history(
+        &self,
+        repository: &RepositoryKey,
+        link_id: &LinkId,
+    ) -> Result<Vec<RecordHistoryEntry>, SqliteStoreError> {
+        self.record_history(
+            "link_snapshots",
+            "link_id",
+            "link",
+            repository,
+            link_id.as_str(),
+            "s.link_type || ' ' || s.source_domain || ':' || s.source_id
+             || ' -> ' || s.target_domain || ':' || s.target_id",
         )
     }
 
@@ -140,6 +163,7 @@ impl SqliteStore {
         domain: &str,
         repository: &RepositoryKey,
         record_id: &str,
+        title_expression: &str,
     ) -> Result<Vec<RecordHistoryEntry>, SqliteStoreError> {
         let Some(repository_id) = self.repository_id(repository)? else {
             return Ok(Vec::new());
@@ -147,7 +171,7 @@ impl SqliteStore {
         // Call sites pass fixed internal table and column names. User input
         // is bound as parameters.
         let sql = format!(
-            "SELECT s.revision, c.action, s.title, s.status, s.terminal_reason,
+            "SELECT s.revision, c.action, {title_expression} AS title, s.status, s.terminal_reason,
                     s.created_at, s.updated_at, s.started_at, s.terminal_at
              FROM {table} s
              LEFT JOIN changes c
