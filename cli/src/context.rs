@@ -10,11 +10,11 @@ use anyhow::{Context, anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use repository_state_domain::{
-    ContextSection, ContextTopic, Link, RecordInfo, RecordRef, RecordTags, RepositoryKey,
-    SectionId, Status, Tags, TopicId,
+    ChangeAction, ContextSection, ContextTopic, Link, RecordInfo, RecordRef, RecordTags,
+    RepositoryKey, SectionId, Status, Tags, TopicId,
 };
 use repository_state_store::{RecordFilter, RecordStore};
-use repository_state_store_sqlite::{SqliteStore, diagnostics};
+use repository_state_store_sqlite::{ContextHistoryEntry, SqliteStore, diagnostics};
 use serde::{Deserialize, Serialize};
 
 use crate::output::write_stdout;
@@ -42,6 +42,8 @@ pub enum ContextCommand {
     Remove(RemoveArgs),
     /// Restore a removed context topic.
     Restore(RestoreArgs),
+    /// Show a context topic's revision history.
+    History(HistoryArgs),
 }
 
 /// Arguments for `context list`.
@@ -141,6 +143,13 @@ pub struct RestoreArgs {
     pub topic_id: String,
 }
 
+/// Arguments for `context history`.
+#[derive(Debug, Args)]
+pub struct HistoryArgs {
+    /// Exact topic ID.
+    pub topic_id: String,
+}
+
 struct Entry {
     repository_key: RepositoryKey,
     topic: ContextTopic,
@@ -163,6 +172,7 @@ pub fn run(
         ContextCommand::Edit(args) => run_edit(repo, db, json, all_repos, args),
         ContextCommand::Remove(args) => run_remove(repo, db, json, all_repos, args),
         ContextCommand::Restore(args) => run_restore(repo, db, json, all_repos, args),
+        ContextCommand::History(args) => run_history(repo, db, json, all_repos, args),
     }
 }
 
@@ -414,6 +424,50 @@ fn restore_context(
     topic.set_status(Status::Active);
     topic.touch(Utc::now());
     Ok(store.save_context(repository, topic, Some(revision))?)
+}
+
+fn run_history(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    all_repos: bool,
+    args: HistoryArgs,
+) -> anyhow::Result<()> {
+    if all_repos {
+        bail!("--all-repos cannot be used with context history");
+    }
+    validate_topic_id(&args.topic_id)?;
+    let (store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let entries = store.context_history(&repository_key, &TopicId::new(&args.topic_id))?;
+    if entries.is_empty() {
+        bail!("context topic not found: {}", args.topic_id);
+    }
+    if json {
+        write_stdout(&serde_json::to_string_pretty(&entries)?)
+    } else {
+        write_stdout(&human_history(&entries))
+    }
+}
+
+fn human_history(entries: &[ContextHistoryEntry]) -> String {
+    let mut output = String::new();
+    for entry in entries {
+        let action = entry.action.as_ref().map_or("-", ChangeAction::as_str);
+        let status = entry
+            .terminal_reason
+            .map_or(entry.status.as_str(), |reason| reason.as_str());
+        let _ = writeln!(
+            output,
+            "{}  {}  {}  {}  {}",
+            entry.revision.get(),
+            action,
+            status,
+            entry.updated_at.to_rfc3339(),
+            entry.title
+        );
+    }
+    output
 }
 
 fn read_document(path: &str) -> anyhow::Result<ContextDocument> {
@@ -1012,7 +1066,7 @@ fn human_sections(headings: &[CatalogHeading]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use repository_state_domain::{LinkType, SectionId, TodoId, TopicId};
+    use repository_state_domain::{LinkType, Revision, SectionId, TodoId, TopicId};
 
     fn at(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(seconds, 0).expect("valid timestamp")
@@ -1344,6 +1398,75 @@ mod tests {
         assert_eq!(restored.sections().len(), 1);
         assert!(load_topic(&store, &repository, "topic", false).is_ok());
         assert!(restore_context(&mut store, &repository, "topic").is_err());
+    }
+
+    #[test]
+    fn history_lists_revisions_newest_first() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .save_context(&repository, topic("summary", Vec::new()), None)
+            .unwrap();
+
+        let mut edited = store
+            .context(&repository, &TopicId::new("topic"))
+            .unwrap()
+            .unwrap();
+        edited.set_title("Edited");
+        edited.touch(at(2));
+        store
+            .save_context(&repository, edited, Some(Revision::FIRST))
+            .unwrap();
+
+        let mut removed = store
+            .context(&repository, &TopicId::new("topic"))
+            .unwrap()
+            .unwrap();
+        removed.mark_removed(at(3));
+        store
+            .save_context(
+                &repository,
+                removed,
+                Some(Revision::FIRST.checked_next().unwrap()),
+            )
+            .unwrap();
+
+        let mut restored = store
+            .context(&repository, &TopicId::new("topic"))
+            .unwrap()
+            .unwrap();
+        restored.set_status(Status::Active);
+        restored.touch(at(4));
+        store
+            .save_context(&repository, restored, Some(Revision::new(3).unwrap()))
+            .unwrap();
+
+        let history = store
+            .context_history(&repository, &TopicId::new("topic"))
+            .unwrap();
+        let revisions = history
+            .iter()
+            .map(|entry| entry.revision.get())
+            .collect::<Vec<_>>();
+        assert_eq!(revisions, [4, 3, 2, 1]);
+        let actions = history
+            .iter()
+            .map(|entry| entry.action.as_ref().map(ChangeAction::as_str))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions,
+            [
+                Some("restore"),
+                Some("remove"),
+                Some("edit"),
+                Some("create")
+            ]
+        );
+        assert_eq!(history[2].title, "Edited");
+        assert!(history[1].terminal_reason.is_some());
+        let human = human_history(&history);
+        assert!(human.contains("4  restore  active"));
+        assert!(human.contains("3  remove  removed"));
     }
 
     #[test]
