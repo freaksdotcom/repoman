@@ -205,6 +205,8 @@ fn sort_entries(mut entries: Vec<Entry>) -> Vec<Entry> {
 #[derive(Debug, Serialize)]
 struct LinkRecord {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_ref: Option<String>,
     #[serde(rename = "type")]
     link_type: &'static str,
     source: LinkEndpoint,
@@ -222,6 +224,8 @@ struct LinkRecord {
 struct LinkEndpoint {
     kind: &'static str,
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_ref: Option<String>,
 }
 
 fn records_json(entries: &[Entry], all_repos: bool) -> anyhow::Result<String> {
@@ -229,14 +233,37 @@ fn records_json(entries: &[Entry], all_repos: bool) -> anyhow::Result<String> {
         .iter()
         .map(|entry| LinkRecord {
             id: entry.link.id().as_str().to_owned(),
+            record_ref: all_repos.then(|| {
+                format!(
+                    "link:{}:{}",
+                    entry.repository_key.as_str(),
+                    entry.link.id().as_str()
+                )
+            }),
             link_type: entry.link.link_type().as_str(),
             source: LinkEndpoint {
                 kind: entry.link.source().domain.as_str(),
                 id: entry.link.source().id.clone(),
+                record_ref: all_repos.then(|| {
+                    format!(
+                        "{}:{}:{}",
+                        entry.link.source().domain.as_str(),
+                        entry.repository_key.as_str(),
+                        entry.link.source().id
+                    )
+                }),
             },
             target: LinkEndpoint {
                 kind: entry.link.target().domain.as_str(),
                 id: entry.link.target().id.clone(),
+                record_ref: all_repos.then(|| {
+                    format!(
+                        "{}:{}:{}",
+                        entry.link.target().domain.as_str(),
+                        entry.repository_key.as_str(),
+                        entry.link.target().id
+                    )
+                }),
             },
             status: status_label(entry.link.status()),
             revision: entry.link.meta().revision().get(),
@@ -272,19 +299,40 @@ fn human_list(entries: &[Entry], all_repos: bool) -> String {
     let mut output = String::new();
     for entry in entries {
         let status = status_label(entry.link.status());
-        let repository = if all_repos {
-            format!("{}  ", entry.repository_key.as_str())
+        let (record, source, target) = if all_repos {
+            let repository = entry.repository_key.as_str();
+            (
+                format!("link:{repository}:{}  ", entry.link.id().as_str()),
+                format!(
+                    "{}:{repository}:{}",
+                    entry.link.source().domain.as_str(),
+                    entry.link.source().id
+                ),
+                format!(
+                    "{}:{repository}:{}",
+                    entry.link.target().domain.as_str(),
+                    entry.link.target().id
+                ),
+            )
         } else {
-            String::new()
+            (
+                String::new(),
+                format!(
+                    "{}:{}",
+                    entry.link.source().domain.as_str(),
+                    entry.link.source().id
+                ),
+                format!(
+                    "{}:{}",
+                    entry.link.target().domain.as_str(),
+                    entry.link.target().id
+                ),
+            )
         };
         let _ = writeln!(
             output,
-            "{repository}{status:<width$}  {}:{}  {}  {}:{}",
-            entry.link.source().domain.as_str(),
-            entry.link.source().id,
+            "{status:<width$}  {record}{source}  {}  {target}",
             entry.link.link_type().as_str(),
-            entry.link.target().domain.as_str(),
-            entry.link.target().id,
         );
     }
     output

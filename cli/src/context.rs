@@ -702,6 +702,8 @@ fn limit_entries(mut entries: Vec<Entry>, limit: Option<usize>) -> Vec<Entry> {
 #[derive(Debug, Serialize)]
 struct CatalogEntry {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_ref: Option<String>,
     #[serde(rename = "abstract")]
     summary: String,
     status: &'static str,
@@ -771,6 +773,7 @@ fn catalog_entry(
 ) -> CatalogEntry {
     CatalogEntry {
         id: topic.id().as_str().to_owned(),
+        record_ref: repository_key.map(|key| format!("context:{key}:{}", topic.id().as_str())),
         summary: topic_abstract(topic),
         status: status_label(topic.status()),
         updated_at: topic.meta().updated_at(),
@@ -1026,15 +1029,18 @@ fn human_list(entries: &[Entry], all_repos: bool) -> String {
     let mut output = String::new();
     for entry in entries {
         let status = status_label(entry.topic.status());
-        let repository = if all_repos {
-            format!("{}  ", entry.repository_key.as_str())
+        let id = if all_repos {
+            format!(
+                "context:{}:{}",
+                entry.repository_key.as_str(),
+                entry.topic.id().as_str()
+            )
         } else {
-            String::new()
+            entry.topic.id().as_str().to_owned()
         };
         let _ = writeln!(
             output,
-            "{repository}{status:<width$}  {}  {} bytes",
-            entry.topic.id(),
+            "{status:<width$}  {id}  {} bytes",
             content_bytes(&entry.topic)
         );
     }

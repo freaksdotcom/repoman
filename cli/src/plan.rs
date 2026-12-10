@@ -1376,6 +1376,8 @@ fn json_links(links: &[Link]) -> Vec<JsonLink> {
 #[derive(Debug, Serialize)]
 struct PlanSummary {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_ref: Option<String>,
     title: String,
     status: &'static str,
     owner: Option<String>,
@@ -1390,6 +1392,8 @@ struct PlanSummary {
 #[derive(Debug, Serialize)]
 struct PlanRecord {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_ref: Option<String>,
     title: String,
     description: String,
     mode: &'static str,
@@ -1446,6 +1450,13 @@ fn summary_json(store: &SqliteStore, entries: &[Entry], all_repos: bool) -> anyh
                 store.links_from(&entry.repository_key, &RecordRef::plan(entry.plan.id()))?;
             Ok(PlanSummary {
                 id: entry.plan.id().as_str().to_owned(),
+                record_ref: all_repos.then(|| {
+                    format!(
+                        "plan:{}:{}",
+                        entry.repository_key.as_str(),
+                        entry.plan.id().as_str()
+                    )
+                }),
                 title: entry.plan.title().into_owned(),
                 status: plan_status_label(entry.plan.status()),
                 owner: entry.plan.owner().map(ToOwned::to_owned),
@@ -1461,8 +1472,10 @@ fn summary_json(store: &SqliteStore, entries: &[Entry], all_repos: bool) -> anyh
 }
 
 fn plan_record(plan: &Plan, repository_key: Option<&str>, links: &[Link]) -> PlanRecord {
+    let id = plan.id().as_str().to_owned();
     PlanRecord {
-        id: plan.id().as_str().to_owned(),
+        record_ref: repository_key.map(|key| format!("plan:{key}:{id}")),
+        id,
         title: plan.title().into_owned(),
         description: plan.description().to_owned(),
         mode: plan.mode().as_str(),
@@ -1512,15 +1525,18 @@ fn human_list(entries: &[Entry], all_repos: bool) -> String {
             .owner()
             .map(|owner| format!(" @{owner}"))
             .unwrap_or_default();
-        let repository = if all_repos {
-            format!("{}  ", entry.repository_key.as_str())
+        let id = if all_repos {
+            format!(
+                "plan:{}:{}",
+                entry.repository_key.as_str(),
+                entry.plan.id().as_str()
+            )
         } else {
-            String::new()
+            entry.plan.id().as_str().to_owned()
         };
         let _ = writeln!(
             output,
-            "{repository}{status:<width$}  {}  {}{owner}",
-            entry.plan.id(),
+            "{status:<width$}  {id}  {}{owner}",
             entry.plan.title()
         );
     }

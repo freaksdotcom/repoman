@@ -632,8 +632,9 @@ rather than silently omitted, so an edited record still appears until `index` or
 `search --refresh` runs. `N` is capped at sqlite-vec's 4096 KNN limit.
 Records in terminal states are excluded by default. `--terminal` also
 returns completed, cancelled, and removed records that remain indexed.
-Human-readable results prefix the repository ID and key when `--all-repos` is
-used.
+Human-readable results prefix the repository ID when `--all-repos` is used and
+display the canonical `KIND:REPOSITORY_KEY:ID` reference. JSON results include
+`record_ref`.
 
 Search results are a discovery aid. A caller reads the exact record and revision
 through the normal domain commands before acting on it.
@@ -846,6 +847,10 @@ qualified reference selects its repository and is rejected when it conflicts
 with an explicitly supplied `--repo`. Creation commands remain repository
 scoped. Commands that accept multiple IDs require those IDs to resolve to one
 repository.
+
+When `--all-repos` is used, record-returning output includes the canonical
+`KIND:REPOSITORY_KEY:ID` reference. Human-readable lists display that reference
+in place of the bare record ID. JSON records add an optional `record_ref` field.
 
 ```text
 repository-state diag [--repo PATH] [--db PATH] [--json]

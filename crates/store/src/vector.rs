@@ -243,6 +243,9 @@ pub struct SemanticSearchHit {
     pub repository_id: i64,
     /// Repository key at the time of the search.
     pub repository: RepositoryKey,
+    /// Canonical `kind:repository_key:id` reference when requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_ref: Option<String>,
     pub domain: LinkDomain,
     pub record_id: String,
     /// Section anchor for chunk-level results. Record-deduplicated search

@@ -209,6 +209,7 @@ pub fn run_search(
             text_hits,
             vector_hits,
             args.include_text,
+            all_repos,
         ));
     }
     if let Some(reranker) = &reranker {
@@ -267,6 +268,7 @@ struct FusedHitInput<'a> {
     rank: usize,
     source_priority: u8,
     include_text: bool,
+    all_repos: bool,
 }
 
 fn fuse_hits(
@@ -275,6 +277,7 @@ fn fuse_hits(
     text_hits: Vec<RawTextHit>,
     vector_hits: Vec<RawVectorHit>,
     include_text: bool,
+    all_repos: bool,
 ) -> Vec<(SemanticSearchHit, String)> {
     let mut fused: HashMap<(String, String), FusedCandidate> = HashMap::new();
     for (index, hit) in text_hits.into_iter().enumerate() {
@@ -300,6 +303,7 @@ fn fuse_hits(
                 rank: index + 1,
                 source_priority: 1,
                 include_text,
+                all_repos,
             },
         );
     }
@@ -327,6 +331,7 @@ fn fuse_hits(
                 rank: index + 1,
                 source_priority: 0,
                 include_text,
+                all_repos,
             },
         );
     }
@@ -351,6 +356,14 @@ fn add_fused(map: &mut HashMap<(String, String), FusedCandidate>, input: FusedHi
                 hit: SemanticSearchHit {
                     repository_id: input.repository_id,
                     repository: input.repository.clone(),
+                    record_ref: input.all_repos.then(|| {
+                        format!(
+                            "{}:{}:{}",
+                            input.domain.as_str(),
+                            input.repository.as_str(),
+                            input.record_id
+                        )
+                    }),
                     domain: input.domain,
                     record_id: input.record_id,
                     section_id: None,
@@ -560,18 +573,22 @@ fn human_hits(hits: &[SemanticSearchHit], show_repository: bool) -> String {
             .as_ref()
             .map(|section| format!("/{}", section.as_str()))
             .unwrap_or_default();
-        let repository = if show_repository {
-            format!("id={} key={}  ", hit.repository_id, hit.repository.as_str())
+        let (repository, record_id) = if show_repository {
+            (
+                format!("id={}  ", hit.repository_id),
+                hit.record_ref
+                    .clone()
+                    .unwrap_or_else(|| format!("{}:{}", hit.domain.as_str(), hit.record_id)),
+            )
         } else {
-            String::new()
+            (
+                String::new(),
+                format!("{}:{}", hit.domain.as_str(), hit.record_id),
+            )
         };
         output.push_str(&format!(
-            "{repository}{score}  {}:{}{}  {}{}\n",
-            hit.domain.as_str(),
-            hit.record_id,
-            section,
-            hit.title,
-            stale
+            "{repository}{score}  {record_id}{}  {}{}\n",
+            section, hit.title, stale
         ));
         if let Some(text) = &hit.text {
             for line in text.lines() {
@@ -617,6 +634,7 @@ mod tests {
             SemanticSearchHit {
                 repository_id: 1,
                 repository: RepositoryKey::new("repo"),
+                record_ref: Some(format!("todo:repo:{id}")),
                 domain: LinkDomain::Todo,
                 record_id: id.to_owned(),
                 section_id: None,
@@ -675,7 +693,7 @@ mod tests {
             },
         ];
 
-        let mut fused = fuse_hits(1, &repository, text_hits, vector_hits, false);
+        let mut fused = fuse_hits(1, &repository, text_hits, vector_hits, false, false);
         sort_candidates(&mut fused);
         assert_eq!(fused[0].0.record_id, "a");
         assert_eq!(fused[0].0.distance, Some(0.1));
@@ -743,6 +761,7 @@ mod tests {
     #[test]
     fn all_repos_output_includes_the_repository() {
         let output = human_hits(&[candidate("match", 0.2, None).0], true);
-        assert!(output.starts_with("id=1 key=repo  "));
+        assert!(output.starts_with("id=1  "));
+        assert!(output.contains("todo:repo:match"));
     }
 }

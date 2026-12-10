@@ -967,6 +967,8 @@ pub(crate) fn status_label(status: &Status) -> &'static str {
 #[derive(Debug, Serialize)]
 struct TodoSummary {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_ref: Option<String>,
     title: String,
     status: &'static str,
     owner: Option<String>,
@@ -985,6 +987,13 @@ fn summary_json(entries: &[Entry], all_repos: bool) -> anyhow::Result<String> {
         .iter()
         .map(|entry| TodoSummary {
             id: entry.todo.id().as_str().to_owned(),
+            record_ref: all_repos.then(|| {
+                format!(
+                    "todo:{}:{}",
+                    entry.repository_key.as_str(),
+                    entry.todo.id().as_str()
+                )
+            }),
             title: entry.todo.title().into_owned(),
             status: status_label(entry.todo.status()),
             owner: entry.todo.owner().map(ToOwned::to_owned),
@@ -1016,6 +1025,8 @@ fn records_json(entries: &[Entry], all_repos: bool) -> anyhow::Result<String> {
 #[derive(Debug, Serialize)]
 struct TodoRecord {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_ref: Option<String>,
     title: String,
     description: String,
     status: &'static str,
@@ -1037,8 +1048,10 @@ struct TodoRecord {
 
 fn todo_record(todo: &Todo, repository_key: Option<&str>) -> TodoRecord {
     let status = todo.status();
+    let id = todo.id().as_str().to_owned();
     TodoRecord {
-        id: todo.id().as_str().to_owned(),
+        record_ref: repository_key.map(|key| format!("todo:{key}:{id}")),
+        id,
         title: todo.title().into_owned(),
         description: todo.description().to_owned(),
         status: status_label(status),
@@ -1091,15 +1104,18 @@ fn human_list(entries: &[Entry], all_repos: bool) -> String {
             .owner()
             .map(|owner| format!(" @{owner}"))
             .unwrap_or_default();
-        let repository = if all_repos {
-            format!("{}  ", entry.repository_key.as_str())
+        let id = if all_repos {
+            format!(
+                "todo:{}:{}",
+                entry.repository_key.as_str(),
+                entry.todo.id().as_str()
+            )
         } else {
-            String::new()
+            entry.todo.id().as_str().to_owned()
         };
         let _ = writeln!(
             output,
-            "{repository}{status:<width$}  {}  {}{owner}",
-            entry.todo.id(),
+            "{status:<width$}  {id}  {}{owner}",
             entry.todo.title()
         );
     }
