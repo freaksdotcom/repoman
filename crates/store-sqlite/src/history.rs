@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use repository_state_domain::{
-    ChangeAction, RepositoryKey, Revision, TerminalReason, TodoId, TopicId,
+    ChangeAction, PlanId, RepositoryKey, Revision, TerminalReason, TodoId, TopicId,
 };
 use rusqlite::params;
 use serde::Serialize;
@@ -69,6 +69,24 @@ impl SqliteStore {
         )
     }
 
+    /// Returns a plan's revisions, newest first.
+    ///
+    /// The history includes removed and terminal snapshots. Unknown plans return
+    /// an empty list.
+    pub fn plan_history(
+        &self,
+        repository: &RepositoryKey,
+        plan_id: &PlanId,
+    ) -> Result<Vec<RecordHistoryEntry>, SqliteStoreError> {
+        self.record_history(
+            "plan_snapshots",
+            "plan_id",
+            "plan",
+            repository,
+            plan_id.as_str(),
+        )
+    }
+
     fn record_history(
         &self,
         table: &str,
@@ -80,7 +98,7 @@ impl SqliteStore {
         let Some(repository_id) = self.repository_id(repository)? else {
             return Ok(Vec::new());
         };
-        // Both call sites pass fixed internal table and column names. User input
+        // Call sites pass fixed internal table and column names. User input
         // is bound as parameters.
         let sql = format!(
             "SELECT s.revision, c.action, s.title, s.status, s.terminal_reason,

@@ -15,7 +15,7 @@ use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
 use serde::Serialize;
 
-use crate::output::write_stdout;
+use crate::output::{format_history, write_stdout};
 use crate::store::{open_existing, resolve_repository_key};
 
 const STATUS_VALUES: &str = "draft, open, active, blocked, completed, cancelled, removed, all";
@@ -49,6 +49,8 @@ pub enum PlanCommand {
     Restore(PlanEventArgs),
     /// Manage plan steps.
     Step(StepArgs),
+    /// Show a plan's revision history.
+    History(PlanEventArgs),
 }
 
 /// Arguments for `plans read` and `plans show`.
@@ -304,6 +306,7 @@ pub fn run(
         PlanCommand::Remove(args) => run_remove(repo, db, json, args),
         PlanCommand::Restore(args) => run_restore(repo, db, json, args),
         PlanCommand::Step(args) => run_step(repo, db, json, all_repos, args),
+        PlanCommand::History(args) => run_history(repo, db, json, args),
     }
 }
 
@@ -452,6 +455,26 @@ fn run_restore(
     let repository_key = resolve_repository_key(repo)?;
     let plan = restore_plan(&mut store, &repository_key, &args.plan_id)?;
     write_plan_result(&store, &repository_key, &plan, json, "restored")
+}
+
+fn run_history(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    args: PlanEventArgs,
+) -> anyhow::Result<()> {
+    validate_plan_id(&args.plan_id)?;
+    let (store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let entries = store.plan_history(&repository_key, &PlanId::new(&args.plan_id))?;
+    if entries.is_empty() {
+        bail!("plan not found: {}", args.plan_id);
+    }
+    if json {
+        write_stdout(&serde_json::to_string_pretty(&entries)?)
+    } else {
+        write_stdout(&format_history(&entries))
+    }
 }
 
 fn add_plan(
@@ -1518,7 +1541,7 @@ fn human_plan(plan: &Plan) -> String {
 mod tests {
     use super::*;
     use chrono::{DateTime, Utc};
-    use repository_state_domain::{PlanMode, PlanStep, StepId, TerminalReason};
+    use repository_state_domain::{PlanMode, PlanStep, Revision, StepId, TerminalReason};
 
     fn at(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(seconds, 0).expect("valid timestamp")
@@ -1535,6 +1558,71 @@ mod tests {
         let mut plan = Plan::new(PlanId::new(id), id, "Objective", at(0));
         plan.set_status(status);
         plan
+    }
+
+    #[test]
+    fn history_lists_plan_revisions_newest_first() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .save_plan(&repository, plan("p1", Status::Draft), None)
+            .unwrap();
+
+        let mut edited = store
+            .plan(&repository, &PlanId::new("p1"))
+            .unwrap()
+            .unwrap();
+        edited.set_title("Edited");
+        edited.touch(at(2));
+        store
+            .save_plan(&repository, edited, Some(Revision::FIRST))
+            .unwrap();
+
+        let mut removed = store
+            .plan(&repository, &PlanId::new("p1"))
+            .unwrap()
+            .unwrap();
+        removed.mark_removed(at(3));
+        store
+            .save_plan(
+                &repository,
+                removed,
+                Some(Revision::FIRST.checked_next().unwrap()),
+            )
+            .unwrap();
+
+        let mut restored = store
+            .plan(&repository, &PlanId::new("p1"))
+            .unwrap()
+            .unwrap();
+        restored.set_status(Status::Draft);
+        restored.touch(at(4));
+        store
+            .save_plan(&repository, restored, Some(Revision::new(3).unwrap()))
+            .unwrap();
+
+        let history = store.plan_history(&repository, &PlanId::new("p1")).unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|entry| entry.revision.get())
+                .collect::<Vec<_>>(),
+            [4, 3, 2, 1]
+        );
+        assert_eq!(
+            history
+                .iter()
+                .map(|entry| entry.action.as_ref().map(|action| action.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                Some("restore"),
+                Some("remove"),
+                Some("edit"),
+                Some("create")
+            ]
+        );
+        assert_eq!(history[2].title, "Edited");
+        assert!(crate::output::format_history(&history).contains("3  remove  removed"));
     }
 
     fn remove_args(plan_id: &str, approved: bool) -> RemoveArgs {
