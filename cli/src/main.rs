@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 use repository_state::{
-    bootstrap, context, diag, links, plan, repository_command, todo, vector_cli,
+    bootstrap, context, diag, history, links, plan, repository_command, todo, vector_cli,
 };
 
 /// Repository-scoped state for agents and developers.
@@ -37,6 +37,8 @@ enum Command {
     Repository(repository_command::RepositoryArgs),
     /// List links for the selected repository.
     Links(links::LinksArgs),
+    /// Show revision history for a record.
+    History(history::HistoryArgs),
     /// Return bounded startup state for the selected repository and owner.
     Bootstrap(bootstrap::BootstrapArgs),
     /// Update the semantic vector index incrementally.
@@ -86,6 +88,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Diag => diag::run(cli.repo, cli.db, cli.json),
         Command::Repository(args) => repository_command::run(cli.db, cli.json, args.command),
         Command::Links(args) => links::run(cli.repo, cli.db, cli.json, cli.all_repos, args.command),
+        Command::History(args) => history::run(cli.repo, cli.db, cli.json, cli.all_repos, args),
         Command::Bootstrap(args) => bootstrap::run(cli.repo, cli.db, cli.all_repos, args),
         Command::Index => vector_cli::run_index(cli.repo, cli.db, cli.all_repos, cli.json),
         Command::Reindex => vector_cli::run_reindex(cli.repo, cli.db, cli.all_repos, cli.json),

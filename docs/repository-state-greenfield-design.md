@@ -905,6 +905,9 @@ fails with `state-store-uninitialized` when the database is absent.
 - `history show RECORD` lists revisions, timestamps, and actions.
 - `history prune --keep N --yes` keeps the latest N revisions per record. It
   never removes the current revision and requires the `--yes` confirmation.
+- `history prune` creates a timestamped backup next to the database before
+  deleting snapshots. The backup uses the SQLite backup API and includes WAL
+  state.
 - Pruning is irreversible. `legacy_imports` rows survive pruning, so re-running
   the importer will not restore a pruned revision.
 - Snapshot pruning does not remove `changes` rows. The change feed remains

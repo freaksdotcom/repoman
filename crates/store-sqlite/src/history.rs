@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use repository_state_domain::{
     ChangeAction, PlanId, RepositoryKey, Revision, TerminalReason, TodoId, TopicId,
 };
-use rusqlite::params;
+use rusqlite::{TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::{SqliteStore, SqliteStoreError, parse_time};
@@ -87,6 +87,52 @@ impl SqliteStore {
         )
     }
 
+    /// Keeps the latest `keep` revisions for every record in one repository.
+    ///
+    /// The current revision is always the newest revision and is never removed.
+    /// Change-feed rows are not pruned. Returns the number of snapshots removed.
+    pub fn prune_history(
+        &mut self,
+        repository: &RepositoryKey,
+        keep: usize,
+    ) -> Result<usize, SqliteStoreError> {
+        if keep == 0 {
+            return Err(SqliteStoreError::Invalid(
+                "history keep count must be greater than zero".to_owned(),
+            ));
+        }
+        let Some(repository_id) = self.repository_id(repository)? else {
+            return Ok(0);
+        };
+        let offset = i64::try_from(keep - 1)
+            .map_err(|_| SqliteStoreError::Invalid("history keep count is too large".to_owned()))?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut removed = 0;
+        for (table, id_column) in [
+            ("todo_snapshots", "todo_id"),
+            ("context_topic_snapshots", "topic_id"),
+            ("plan_snapshots", "plan_id"),
+            ("link_snapshots", "link_id"),
+        ] {
+            let sql = format!(
+                "DELETE FROM {table} AS t
+                 WHERE t.repository_id = ?1
+                   AND t.revision < (
+                     SELECT r.revision FROM {table} r
+                     WHERE r.repository_id = t.repository_id
+                       AND r.{id_column} = t.{id_column}
+                     ORDER BY r.revision DESC
+                     LIMIT 1 OFFSET ?2
+                   )"
+            );
+            removed += transaction.execute(&sql, params![repository_id, offset])?;
+        }
+        transaction.commit()?;
+        Ok(removed)
+    }
+
     fn record_history(
         &self,
         table: &str,
@@ -164,5 +210,68 @@ impl SqliteStore {
             });
         }
         Ok(entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{DateTime, Utc};
+    use repository_state_domain::{Todo, TodoId};
+    use repository_state_store::RecordStore;
+
+    fn at(seconds: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(seconds, 0).expect("valid timestamp")
+    }
+
+    #[test]
+    fn prune_keeps_latest_revisions_and_change_feed() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .save_todo(
+                &repository,
+                Todo::new(TodoId::new("t1"), "Title", at(0)),
+                None,
+            )
+            .unwrap();
+        for revision in 2..=4 {
+            let mut todo = store
+                .todo(&repository, &TodoId::new("t1"))
+                .unwrap()
+                .unwrap();
+            todo.set_title(format!("Title {revision}"));
+            todo.touch(at(revision));
+            store
+                .save_todo(
+                    &repository,
+                    todo,
+                    Some(Revision::new(revision as u32 - 1).unwrap()),
+                )
+                .unwrap();
+        }
+
+        let removed = store.prune_history(&repository, 2).unwrap();
+        assert_eq!(removed, 2);
+        let history = store.todo_history(&repository, &TodoId::new("t1")).unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|entry| entry.revision.get())
+                .collect::<Vec<_>>(),
+            [4, 3]
+        );
+        let changes: i64 = store
+            .connection
+            .query_row("SELECT COUNT(*) FROM changes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(changes, 4);
+    }
+
+    #[test]
+    fn prune_rejects_zero_keep() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        assert!(store.prune_history(&repository, 0).is_err());
     }
 }

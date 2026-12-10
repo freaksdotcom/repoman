@@ -11,6 +11,7 @@ pub mod reranker;
 pub mod vector;
 pub mod vector_index;
 
+mod backup;
 mod chunking;
 mod index;
 

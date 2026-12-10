@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
-use repository_state_domain::{Link, LinkDomain, RecordInfo, RecordRef, RepositoryKey, Status};
+use repository_state_domain::{Link, RecordInfo, RecordRef, RepositoryKey, Status};
 use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
 use serde::Serialize;
 
 use crate::output::write_stdout;
+use crate::record_ref::parse_record_ref;
 use crate::store::{open_existing, resolve_repository_key};
 
 /// Link subcommands.
@@ -138,19 +139,6 @@ fn load_entries(
             link,
         })
         .collect())
-}
-
-fn parse_record_ref(value: &str) -> anyhow::Result<RecordRef> {
-    let (kind, id) = value
-        .split_once(':')
-        .ok_or_else(|| anyhow::anyhow!("record ref must be KIND:ID, such as plan:p1 or todo:t1"))?;
-    let domain = LinkDomain::from_text(kind).ok_or_else(|| {
-        anyhow::anyhow!("invalid record ref kind {kind:?}; expected todo, context, or plan")
-    })?;
-    if id.is_empty() {
-        anyhow::bail!("record ref ID must be non-empty");
-    }
-    Ok(RecordRef::new(domain, id))
 }
 
 fn matches_record(link: &Link, record: Option<&RecordRef>, direction: Direction) -> bool {
