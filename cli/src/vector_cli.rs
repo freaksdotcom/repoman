@@ -15,6 +15,7 @@ use repository_state_store_sqlite::{
 };
 
 use crate::config;
+use crate::index_lock::IndexLock;
 use crate::output::write_stdout;
 use crate::store::{open_existing, resolve_repository_key};
 
@@ -144,6 +145,7 @@ pub fn run_search(
             .as_ref()
             .ok_or_else(|| anyhow!("--refresh requires embedding configuration"))?;
         let embedder = build_embedder(embedding)?;
+        let _lock = IndexLock::acquire(&database_path)?;
         let mut progress = std::io::stderr().lock();
         store
             .index_repositories(
@@ -417,6 +419,7 @@ fn run_index_mode(
     let embedder = build_embedder(&embedding)?;
     let (mut store, database_path) = open_existing(db)?;
     let repositories = select_repositories(&store, &database_path, repo, all_repos)?;
+    let _lock = IndexLock::acquire(&database_path)?;
     let mut progress = std::io::stderr().lock();
     let summary = store
         .index_repositories(

@@ -5,6 +5,7 @@ pub mod config;
 pub mod context;
 pub mod diag;
 pub mod history;
+pub mod index_lock;
 pub mod links;
 pub mod output;
 pub mod plan;

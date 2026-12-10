@@ -923,7 +923,9 @@ fails with `state-store-uninitialized` when the database is absent.
   current snapshots, call the provider outside a write transaction, then write
   embeddings in a separate `BEGIN IMMEDIATE` transaction after rechecking the
   record revision.
-- SQLite serializes writers. The binary does not need a separate lock file.
+- SQLite serializes state writers. Provider-backed index runs use an exclusive
+  `<database>.index.lock` file for the full provider and write phase. A second
+  index run fails fast with `state-store-busy`.
 - `busy_timeout` handles short contention. A busy timeout returns a retryable
   `state-store-busy` error.
 - Transactions stay short; no command waits for user input while holding one.
