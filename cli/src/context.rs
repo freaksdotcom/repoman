@@ -40,6 +40,8 @@ pub enum ContextCommand {
     Edit(WriteArgs),
     /// Remove a live context topic.
     Remove(RemoveArgs),
+    /// Restore a removed context topic.
+    Restore(RestoreArgs),
 }
 
 /// Arguments for `context list`.
@@ -132,6 +134,13 @@ pub struct RemoveArgs {
     pub approved: bool,
 }
 
+/// Arguments for `context restore`.
+#[derive(Debug, Args)]
+pub struct RestoreArgs {
+    /// Exact topic ID.
+    pub topic_id: String,
+}
+
 struct Entry {
     repository_key: RepositoryKey,
     topic: ContextTopic,
@@ -153,6 +162,7 @@ pub fn run(
         ContextCommand::Add(args) => run_add(repo, db, json, all_repos, args),
         ContextCommand::Edit(args) => run_edit(repo, db, json, all_repos, args),
         ContextCommand::Remove(args) => run_remove(repo, db, json, all_repos, args),
+        ContextCommand::Restore(args) => run_restore(repo, db, json, all_repos, args),
     }
 }
 
@@ -369,6 +379,40 @@ fn remove_context(
     let revision = current.meta().revision();
     let mut topic = current;
     topic.mark_removed(Utc::now());
+    Ok(store.save_context(repository, topic, Some(revision))?)
+}
+
+fn run_restore(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    all_repos: bool,
+    args: RestoreArgs,
+) -> anyhow::Result<()> {
+    if all_repos {
+        bail!("--all-repos cannot be used with context restore");
+    }
+    let (mut store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let topic = restore_context(&mut store, &repository_key, &args.topic_id)?;
+    write_topic_result(&store, &repository_key, &topic, json, "restored")
+}
+
+fn restore_context(
+    store: &mut SqliteStore,
+    repository: &RepositoryKey,
+    topic_id: &str,
+) -> anyhow::Result<ContextTopic> {
+    let current = store
+        .context(repository, &TopicId::new(topic_id))?
+        .ok_or_else(|| anyhow!("context topic not found: {topic_id}"))?;
+    if !current.status().is_removed() {
+        bail!("only removed context topics can be restored");
+    }
+    let revision = current.meta().revision();
+    let mut topic = current;
+    topic.set_status(Status::Active);
+    topic.touch(Utc::now());
     Ok(store.save_context(repository, topic, Some(revision))?)
 }
 
@@ -1277,6 +1321,29 @@ mod tests {
         let error =
             remove_context(&mut store, &repository, &remove_args("topic", true)).unwrap_err();
         assert!(error.to_string().contains("only live context topics"));
+    }
+
+    #[test]
+    fn restore_reopens_a_removed_topic() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .save_context(
+                &repository,
+                topic(
+                    "summary",
+                    vec![ContextSection::new(SectionId::new("s1"), "Heading", "Body")],
+                ),
+                None,
+            )
+            .unwrap();
+        remove_context(&mut store, &repository, &remove_args("topic", true)).unwrap();
+
+        let restored = restore_context(&mut store, &repository, "topic").unwrap();
+        assert_eq!(restored.status(), &Status::Active);
+        assert_eq!(restored.sections().len(), 1);
+        assert!(load_topic(&store, &repository, "topic", false).is_ok());
+        assert!(restore_context(&mut store, &repository, "topic").is_err());
     }
 
     #[test]
