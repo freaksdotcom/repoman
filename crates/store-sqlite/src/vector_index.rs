@@ -84,6 +84,7 @@ pub(crate) struct PreparedRepositoryVectors {
     pub repository: RepositoryKey,
     pub chunks: Vec<StoredVectorChunk>,
     pub reused_keys: HashSet<VectorChunkKey>,
+    pub preserve_keys: HashSet<VectorChunkKey>,
 }
 
 /// One stored vector chunk.
@@ -330,7 +331,13 @@ WHERE
         metadata: &VectorMetadata,
         chunks: &[StoredVectorChunk],
     ) -> Result<(), SqliteStoreError> {
-        self.replace_vectors_with_reuse(repository, metadata, chunks, &HashSet::new())?;
+        self.replace_vectors_with_reuse(
+            repository,
+            metadata,
+            chunks,
+            &HashSet::new(),
+            &HashSet::new(),
+        )?;
         Ok(())
     }
 
@@ -344,14 +351,21 @@ WHERE
         metadata: &VectorMetadata,
         chunks: &[StoredVectorChunk],
         reused_keys: &HashSet<VectorChunkKey>,
+        preserve_keys: &HashSet<VectorChunkKey>,
     ) -> Result<VectorWriteSummary, SqliteStoreError> {
         self.ensure_vector_table(metadata.vector_dim.get())?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let repository_id = Self::ensure_repository(&transaction, repository)?;
-        let summary =
-            write_repository_vectors(&transaction, repository_id, metadata, chunks, reused_keys)?;
+        let summary = write_repository_vectors(
+            &transaction,
+            repository_id,
+            metadata,
+            chunks,
+            reused_keys,
+            preserve_keys,
+        )?;
         write_vector_metadata(&transaction, metadata)?;
         transaction.commit()?;
         Ok(summary)
@@ -392,6 +406,7 @@ WHERE
                 metadata,
                 &prepared.chunks,
                 &prepared.reused_keys,
+                &prepared.preserve_keys,
             )?;
             summary.embedded += write.embedded;
             summary.reused += write.reused;
@@ -575,6 +590,7 @@ fn write_repository_vectors(
     metadata: &VectorMetadata,
     chunks: &[StoredVectorChunk],
     reused_keys: &HashSet<VectorChunkKey>,
+    preserve_keys: &HashSet<VectorChunkKey>,
 ) -> Result<VectorWriteSummary, SqliteStoreError> {
     let current_revisions = current_revisions(transaction, repository_id)?;
     let existing = existing_chunk_rows(transaction, repository_id)?;
@@ -609,7 +625,7 @@ fn write_repository_vectors(
             transaction.prepare("DELETE FROM embedding_chunks WHERE rowid = ?1")?;
         let mut delete_vector = transaction.prepare("DELETE FROM vec_chunks WHERE rowid = ?1")?;
         for row in &existing {
-            let preserve = skipped_keys.contains(&row.key)
+            let preserve = (skipped_keys.contains(&row.key) || preserve_keys.contains(&row.key))
                 && row.embedding_model == metadata.embedding_model
                 && row.vector_dim == metadata.vector_dim.get() as i64
                 && row.normalize == metadata.normalize;
@@ -1057,6 +1073,7 @@ mod tests {
                 &vector_metadata(),
                 &[stale],
                 &std::collections::HashSet::new(),
+                &std::collections::HashSet::new(),
             )
             .unwrap();
         assert_eq!(summary.embedded, 0);
@@ -1122,6 +1139,7 @@ mod tests {
             repository: repository.clone(),
             chunks: vec![stored_chunk("t1"), stored_chunk("t1")],
             reused_keys: std::collections::HashSet::new(),
+            preserve_keys: std::collections::HashSet::new(),
         };
 
         let error = store

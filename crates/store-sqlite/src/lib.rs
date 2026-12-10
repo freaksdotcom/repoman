@@ -32,7 +32,7 @@ use repository_state_domain::{
     TodoId, TopicId,
 };
 use repository_state_store::{
-    ImportChange, ImportSnapshot, ImportSummary, RecordFilter, RecordStore, SearchHit,
+    ImportChange, ImportSnapshot, ImportSummary, IndexSummary, RecordFilter, RecordStore, SearchHit,
 };
 
 pub use embedder::{EmbedError, Embedder, HttpEmbedder};
@@ -61,6 +61,16 @@ pub enum SqliteStoreError {
     /// The embedding provider failed or returned an invalid response.
     #[error("embedding: {0}")]
     Embedding(#[from] EmbedError),
+    /// The run completed with one or more chunks left unindexed.
+    #[error("index incomplete: {failed} chunks failed after provider retries: {message}")]
+    IndexIncomplete {
+        failed: usize,
+        summary: IndexSummary,
+        message: String,
+    },
+    /// One or more embedding batches failed after provider retries.
+    #[error("index incomplete: {failed} chunks failed after provider retries: {message}")]
+    IndexFailed { failed: usize, message: String },
     /// The configured embedding settings do not match the stored index.
     #[error("vector configuration mismatch: {0}")]
     VectorModelMismatch(String),
@@ -98,6 +108,8 @@ impl SqliteStoreError {
             },
             Self::Json(_) | Self::Time(_) | Self::Invalid(_) => StateErrorCode::StateInvalidRecord,
             Self::Embedding(_) => StateErrorCode::StateEmbeddingUnavailable,
+            Self::IndexIncomplete { .. } => StateErrorCode::StateEmbeddingUnavailable,
+            Self::IndexFailed { .. } => StateErrorCode::StateEmbeddingUnavailable,
             Self::VectorModelMismatch(_) => StateErrorCode::StateVectorModelMismatch,
             Self::VectorUnavailable(_) => StateErrorCode::StateVectorUnavailable,
             Self::Io(_) => StateErrorCode::StateStoreIo,

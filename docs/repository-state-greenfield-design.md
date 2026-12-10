@@ -544,11 +544,14 @@ max_document_bytes = 2048
   next run. An existing vector for that chunk is retained when it uses the same
   model, dimension, and normalization, so search reports it as stale until the
   next index run.
-- Transient provider failures retry with bounded backoff. A permanent failure
-  aborts before the affected repository write. An all-repository reindex aborts
-  before any live change.
-- `reindex` embeds every current chunk. A repository-scoped reindex replaces
-  that repository after its provider work succeeds.
+- Transient provider failures retry with bounded backoff. A failed batch leaves
+  its chunks unindexed, preserves any prior vectors for those chunks, and the
+  run continues with other batches and repositories. The command exits
+  `state-embedding-unavailable` with the failed chunk count after accounting for
+  every batch. An all-repository reindex aborts before any live change if any
+  batch fails.
+- `reindex` embeds every current chunk. A repository-scoped reindex writes
+  successful chunks and preserves previous vectors for failed or stale chunks.
 - `reindex --all-repos` builds every selected repository's chunks and vectors in
   memory, then replaces the live vector state in one transaction. A
   configuration-changing reindex clears every existing vector row, and a

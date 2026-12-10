@@ -421,16 +421,31 @@ fn run_index_mode(
     let repositories = select_repositories(&store, &database_path, repo, all_repos)?;
     let _lock = IndexLock::acquire(&database_path)?;
     let mut progress = std::io::stderr().lock();
-    let summary = store
-        .index_repositories(
-            &repositories,
-            &embedding,
-            &embedder,
-            rebuild,
-            all_repos,
-            &mut progress,
-        )
-        .map_err(state_error)?;
+    let result = store.index_repositories(
+        &repositories,
+        &embedding,
+        &embedder,
+        rebuild,
+        all_repos,
+        &mut progress,
+    );
+    let summary = match result {
+        Ok(summary) => summary,
+        Err(SqliteStoreError::IndexIncomplete {
+            summary, message, ..
+        }) => {
+            write_index_summary(&summary, json)?;
+            return Err(anyhow!("state-embedding-unavailable: {message}"));
+        }
+        Err(error) => return Err(state_error(error)),
+    };
+    write_index_summary(&summary, json)
+}
+
+fn write_index_summary(
+    summary: &repository_state_store::IndexSummary,
+    json: bool,
+) -> anyhow::Result<()> {
     if json {
         write_stdout(&serde_json::to_string_pretty(&summary)?)
     } else {

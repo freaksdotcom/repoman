@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
@@ -109,6 +109,8 @@ impl SqliteStore {
             .is_none_or(|metadata| metadata.vector_dim != config.dimension);
         let mut prepared_repositories = Vec::new();
         let mut summary = IndexSummary::default();
+        let mut first_error = None;
+        let mut atomic_removed = 0;
         for repository in repositories {
             writeln!(
                 progress,
@@ -163,7 +165,11 @@ impl SqliteStore {
                 .keys()
                 .filter(|key| !desired_keys.contains(*key))
                 .count();
-            summary.removed += removed;
+            if atomic {
+                atomic_removed += removed;
+            } else {
+                summary.removed += removed;
+            }
             writeln!(
                 progress,
                 "repository {}: chunks={} reused={} embed={} remove={}",
@@ -181,9 +187,28 @@ impl SqliteStore {
                 repository,
                 progress,
             )?;
-            for (batch, vectors) in to_embed.chunks(config.batch_size).zip(embedded) {
-                for (candidate, vector) in batch.iter().zip(vectors) {
-                    stored.push(stored_chunk(candidate, vector, config));
+            if first_error.is_none() {
+                first_error = embedded.first_error.clone();
+            }
+            let mut failed_keys = HashSet::new();
+            for (batch, vectors) in to_embed.chunks(config.batch_size).zip(embedded.batches) {
+                match vectors {
+                    Some(vectors) => {
+                        for (candidate, vector) in batch.iter().zip(vectors) {
+                            stored.push(stored_chunk(candidate, vector, config));
+                        }
+                    }
+                    None => {
+                        summary.failed += batch.len();
+                        for candidate in batch {
+                            failed_keys.insert(vector_chunk_key(
+                                candidate.domain,
+                                &candidate.record_id,
+                                candidate.section_id.as_deref().unwrap_or(""),
+                                candidate.chunk_index,
+                            ));
+                        }
+                    }
                 }
             }
             writeln!(
@@ -197,16 +222,30 @@ impl SqliteStore {
                     repository: repository.clone(),
                     chunks: stored,
                     reused_keys,
+                    preserve_keys: failed_keys,
                 });
             } else {
-                let write =
-                    self.replace_vectors_with_reuse(repository, &metadata, &stored, &reused_keys)?;
+                let write = self.replace_vectors_with_reuse(
+                    repository,
+                    &metadata,
+                    &stored,
+                    &reused_keys,
+                    &failed_keys,
+                )?;
                 summary.embedded += write.embedded;
                 summary.reused += write.reused;
                 summary.stale += write.stale;
             }
         }
+        if summary.failed > 0 {
+            return Err(SqliteStoreError::IndexIncomplete {
+                failed: summary.failed,
+                summary,
+                message: first_error.unwrap_or_else(|| "provider request failed".to_owned()),
+            });
+        }
         if atomic {
+            summary.removed += atomic_removed;
             let write = self.replace_vectors_atomic(
                 &metadata,
                 &prepared_repositories,
@@ -240,6 +279,11 @@ fn stored_chunk(
     }
 }
 
+struct EmbedBatchOutcome {
+    batches: Vec<Option<Vec<Vec<f32>>>>,
+    first_error: Option<String>,
+}
+
 fn embed_batches(
     candidates: &[ChunkCandidate],
     embedder: &dyn Embedder,
@@ -247,10 +291,13 @@ fn embed_batches(
     batch_size: usize,
     repository: &RepositoryKey,
     progress: &mut dyn Write,
-) -> Result<Vec<Vec<Vec<f32>>>, SqliteStoreError> {
+) -> Result<EmbedBatchOutcome, SqliteStoreError> {
     let batch_count = candidates.len().div_ceil(batch_size);
     if batch_count == 0 {
-        return Ok(Vec::new());
+        return Ok(EmbedBatchOutcome {
+            batches: Vec::new(),
+            first_error: None,
+        });
     }
     let worker_count = threads.max(1).min(batch_count);
     writeln!(
@@ -270,18 +317,13 @@ fn embed_batches(
     }
     drop(sender);
     let next = AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
     let mut vectors_by_batch: Vec<Option<Vec<Vec<f32>>>> = vec![None; batch_count];
     let mut first_error = None;
     thread::scope(|scope| {
         for sender in senders {
             let next = &next;
-            let failed = &failed;
             scope.spawn(move || {
                 loop {
-                    if failed.load(Ordering::Relaxed) {
-                        break;
-                    }
                     let batch_index = next.fetch_add(1, Ordering::Relaxed);
                     if batch_index >= batch_count {
                         break;
@@ -293,13 +335,8 @@ fn embed_batches(
                         .map(|candidate| candidate.text.clone())
                         .collect::<Vec<_>>();
                     let result = embedder.embed(&texts);
-                    let is_error = result.is_err();
                     if sender.send((batch_index, result)).is_err() {
                         return;
-                    }
-                    if is_error {
-                        failed.store(true, Ordering::Relaxed);
-                        break;
                     }
                 }
             });
@@ -321,8 +358,15 @@ fn embed_batches(
                     vectors_by_batch[batch_index] = Some(vectors);
                 }
                 Err(error) => {
+                    writeln!(
+                        progress,
+                        "repository {}: embedding batch={}/{} failed: {error}",
+                        repository.as_str(),
+                        batch_index + 1,
+                        batch_count
+                    )?;
                     if first_error.is_none() {
-                        first_error = Some(error);
+                        first_error = Some(error.to_string());
                     }
                 }
             }
@@ -330,16 +374,10 @@ fn embed_batches(
         Ok::<(), SqliteStoreError>(())
     })?;
 
-    if let Some(error) = first_error {
-        return Err(error.into());
-    }
-    let mut batches = Vec::with_capacity(batch_count);
-    for vectors in vectors_by_batch {
-        batches.push(vectors.ok_or_else(|| {
-            SqliteStoreError::Invalid("embedding worker produced no result".to_owned())
-        })?);
-    }
-    Ok(batches)
+    Ok(EmbedBatchOutcome {
+        batches: vectors_by_batch,
+        first_error,
+    })
 }
 
 #[cfg(test)]
@@ -493,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn index_with_threads_reports_embedding_failure() {
+    fn index_with_threads_accounts_for_embedding_failure() {
         let mut store = SqliteStore::open_in_memory().unwrap();
         let repository = RepositoryKey::new("repo1");
         for (id, title) in [("t1", "Alpha"), ("t2", "Beta")] {
@@ -520,13 +558,89 @@ mod tests {
                 &mut progress,
             )
             .unwrap_err();
-        assert!(matches!(error, SqliteStoreError::Embedding(_)));
-        assert!(
+        let SqliteStoreError::IndexIncomplete {
+            failed, summary, ..
+        } = error
+        else {
+            panic!("expected incomplete index");
+        };
+        assert_eq!(failed, 1);
+        assert_eq!(summary.failed, 1);
+        assert_eq!(summary.embedded, 1);
+        assert_eq!(summary.reused, 0);
+        let hits = store
+            .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].record_id, "t1");
+    }
+
+    #[test]
+    fn failed_chunks_preserve_previous_vectors() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        for (id, title) in [("t1", "Alpha"), ("t2", "Beta")] {
             store
-                .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
-                .unwrap()
-                .is_empty()
-        );
+                .save_todo(
+                    &repository,
+                    Todo::new(TodoId::new(id), title, Utc::now()),
+                    None,
+                )
+                .unwrap();
+        }
+        let mut config = embedding_config();
+        config.batch_size = 1;
+        config.threads = 2;
+        let mut progress = Vec::new();
+        store
+            .index_repositories(
+                std::slice::from_ref(&repository),
+                &config,
+                &FakeEmbedder,
+                false,
+                false,
+                &mut progress,
+            )
+            .unwrap();
+
+        let mut changed = store
+            .todo(&repository, &TodoId::new("t2"))
+            .unwrap()
+            .unwrap();
+        changed.set_title("Changed Beta");
+        changed.touch(Utc::now());
+        store
+            .save_todo(&repository, changed, Some(Revision::FIRST))
+            .unwrap();
+
+        let error = store
+            .index_repositories(
+                std::slice::from_ref(&repository),
+                &config,
+                &FailingOnTextEmbedder,
+                false,
+                false,
+                &mut progress,
+            )
+            .unwrap_err();
+        let SqliteStoreError::IndexIncomplete {
+            failed, summary, ..
+        } = error
+        else {
+            panic!("expected incomplete index");
+        };
+        assert_eq!(failed, 1);
+        assert_eq!(summary.reused, 1);
+        assert_eq!(summary.failed, 1);
+        let hits = store
+            .search_vectors(&repository, &[1.0, 0.0], 5, None, false)
+            .unwrap();
+        let beta = hits
+            .iter()
+            .find(|hit| hit.record_id == "t2")
+            .expect("previous beta vector retained");
+        assert!(beta.stale);
+        assert_eq!(beta.text, "Beta");
     }
 
     #[test]
@@ -767,7 +881,15 @@ mod tests {
                 &mut progress,
             )
             .unwrap_err();
-        assert!(matches!(error, SqliteStoreError::Embedding(_)));
+        let SqliteStoreError::IndexIncomplete {
+            failed, summary, ..
+        } = error
+        else {
+            panic!("expected incomplete index");
+        };
+        assert_eq!(failed, 1);
+        assert_eq!(summary.embedded, 0);
+        assert_eq!(summary.removed, 0);
         assert_eq!(
             store.vector_metadata().unwrap().unwrap(),
             metadata_before,

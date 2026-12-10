@@ -3,9 +3,10 @@
 Last updated: 2026-12-02
 Source: semantic search review of `main` at `160d8d3`
 
-The R1 through R8 remediation batch is complete, and the interprocess index lock
-has since been implemented. The remaining items were confirmed during the same
-review but deliberately left outside that batch.
+The R1 through R8 remediation batch is complete. The interprocess index lock and
+per-chunk provider failure accounting have since been implemented. The remaining
+items were confirmed during the same review but deliberately left outside that
+batch.
 
 ## 1. Post-KNN candidate underfill
 
@@ -35,19 +36,7 @@ provider limits, and retries.
 Follow-up: validate or cap the estimated request size before sending, and return
 a structured error when the configured limits exceed the provider contract.
 
-## 3. Per-chunk provider failure handling
-
-Location: `IndexSummary::failed` in `crates/store/src/vector.rs`,
-`SqliteStore::index_repositories`
-
-A provider failure aborts the run before the affected repository write. The
-`failed` field remains unused because there is no per-chunk retry or failure
-accounting.
-
-Follow-up: either implement per-chunk failure accounting and reporting, or
-document the field as reserved and remove it from user-facing summaries.
-
-## 4. Stable code for CLI query embedding failures
+## 3. Stable code for CLI query embedding failures
 
 Location: `cli/src/vector_cli.rs`
 
