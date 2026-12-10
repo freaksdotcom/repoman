@@ -13,7 +13,7 @@ use repository_state_store::{RecordFilter, RecordStore};
 use repository_state_store_sqlite::{SqliteStore, diagnostics};
 use serde::Serialize;
 
-use crate::output::write_stdout;
+use crate::output::{format_history, write_stdout};
 use crate::store::{open_existing, resolve_repository_key};
 
 const STATUS_VALUES: &str = "draft, open, active, blocked, completed, cancelled, removed, all";
@@ -45,6 +45,8 @@ pub enum TodoCommand {
     Remove(RemoveArgs),
     /// Restore a removed task.
     Restore(TaskArgs),
+    /// Show a task's revision history.
+    History(TaskArgs),
 }
 
 /// Arguments shared by `read`, `show`, and `list`.
@@ -215,6 +217,7 @@ pub fn run(
         TodoCommand::Reopen(args) => run_reopen(repo, db, json, args),
         TodoCommand::Remove(args) => run_remove(repo, db, json, args),
         TodoCommand::Restore(args) => run_restore(repo, db, json, args),
+        TodoCommand::History(args) => run_history(repo, db, json, all_repos, args),
     }
 }
 
@@ -410,6 +413,30 @@ fn run_restore(
     let repository_key = resolve_repository_key(repo)?;
     let todo = restore_todo(&mut store, &repository_key, &args.task_id)?;
     write_todo_result(&todo, json, "restored")
+}
+
+fn run_history(
+    repo: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+    all_repos: bool,
+    args: TaskArgs,
+) -> anyhow::Result<()> {
+    if all_repos {
+        bail!("--all-repos cannot be used with todo history");
+    }
+    validate_id(&args.task_id, "task ID")?;
+    let (store, _) = open_existing(db)?;
+    let repository_key = resolve_repository_key(repo)?;
+    let entries = store.todo_history(&repository_key, &TodoId::new(&args.task_id))?;
+    if entries.is_empty() {
+        bail!("task not found: {}", args.task_id);
+    }
+    if json {
+        write_stdout(&serde_json::to_string_pretty(&entries)?)
+    } else {
+        write_stdout(&format_history(&entries))
+    }
 }
 
 fn edit_todo(
@@ -1072,7 +1099,7 @@ fn human_list(entries: &[Entry], all_repos: bool) -> String {
 mod tests {
     use super::*;
     use chrono::{DateTime, Utc};
-    use repository_state_domain::{BlockedState, TodoId};
+    use repository_state_domain::{BlockedState, Revision, TodoId};
 
     fn at(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(seconds, 0).expect("valid timestamp")
@@ -1083,6 +1110,75 @@ mod tests {
             repository_key: RepositoryKey::new("repo1"),
             todo,
         }
+    }
+
+    #[test]
+    fn history_lists_task_revisions_newest_first() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let repository = RepositoryKey::new("repo1");
+        store
+            .save_todo(
+                &repository,
+                Todo::new(TodoId::new("t1"), "Original", at(0)),
+                None,
+            )
+            .unwrap();
+
+        let mut edited = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .unwrap();
+        edited.set_title("Edited");
+        edited.touch(at(2));
+        store
+            .save_todo(&repository, edited, Some(Revision::FIRST))
+            .unwrap();
+
+        let mut removed = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .unwrap();
+        removed.mark_removed(at(3));
+        store
+            .save_todo(
+                &repository,
+                removed,
+                Some(Revision::FIRST.checked_next().unwrap()),
+            )
+            .unwrap();
+
+        let mut restored = store
+            .todo(&repository, &TodoId::new("t1"))
+            .unwrap()
+            .unwrap();
+        restored.set_status(Status::Open);
+        restored.touch(at(4));
+        store
+            .save_todo(&repository, restored, Some(Revision::new(3).unwrap()))
+            .unwrap();
+
+        let history = store.todo_history(&repository, &TodoId::new("t1")).unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|entry| entry.revision.get())
+                .collect::<Vec<_>>(),
+            [4, 3, 2, 1]
+        );
+        assert_eq!(
+            history
+                .iter()
+                .map(|entry| entry.action.as_ref().map(|action| action.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                Some("restore"),
+                Some("remove"),
+                Some("edit"),
+                Some("create")
+            ]
+        );
+        assert_eq!(history[2].title, "Edited");
+        assert!(crate::output::format_history(&history).contains("3  remove  removed"));
     }
 
     fn todo(id: &str, status: Status, order: i64) -> Todo {

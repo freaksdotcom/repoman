@@ -10,14 +10,14 @@ use anyhow::{Context, anyhow, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use repository_state_domain::{
-    ChangeAction, ContextSection, ContextTopic, Link, RecordInfo, RecordRef, RecordTags,
-    RepositoryKey, SectionId, Status, Tags, TopicId,
+    ContextSection, ContextTopic, Link, RecordInfo, RecordRef, RecordTags, RepositoryKey,
+    SectionId, Status, Tags, TopicId,
 };
 use repository_state_store::{RecordFilter, RecordStore};
-use repository_state_store_sqlite::{ContextHistoryEntry, SqliteStore, diagnostics};
+use repository_state_store_sqlite::{SqliteStore, diagnostics};
 use serde::{Deserialize, Serialize};
 
-use crate::output::write_stdout;
+use crate::output::{format_history, write_stdout};
 use crate::store::{open_existing, resolve_repository_key};
 
 const RECOMMENDED_CONTENT_BYTES: usize = 32 * 1024; // 32 KiB
@@ -446,28 +446,8 @@ fn run_history(
     if json {
         write_stdout(&serde_json::to_string_pretty(&entries)?)
     } else {
-        write_stdout(&human_history(&entries))
+        write_stdout(&format_history(&entries))
     }
-}
-
-fn human_history(entries: &[ContextHistoryEntry]) -> String {
-    let mut output = String::new();
-    for entry in entries {
-        let action = entry.action.as_ref().map_or("-", ChangeAction::as_str);
-        let status = entry
-            .terminal_reason
-            .map_or(entry.status.as_str(), |reason| reason.as_str());
-        let _ = writeln!(
-            output,
-            "{}  {}  {}  {}  {}",
-            entry.revision.get(),
-            action,
-            status,
-            entry.updated_at.to_rfc3339(),
-            entry.title
-        );
-    }
-    output
 }
 
 fn read_document(path: &str) -> anyhow::Result<ContextDocument> {
@@ -1066,7 +1046,7 @@ fn human_sections(headings: &[CatalogHeading]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use repository_state_domain::{LinkType, Revision, SectionId, TodoId, TopicId};
+    use repository_state_domain::{ChangeAction, LinkType, Revision, SectionId, TodoId, TopicId};
 
     fn at(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(seconds, 0).expect("valid timestamp")
@@ -1464,7 +1444,7 @@ mod tests {
         );
         assert_eq!(history[2].title, "Edited");
         assert!(history[1].terminal_reason.is_some());
-        let human = human_history(&history);
+        let human = format_history(&history);
         assert!(human.contains("4  restore  active"));
         assert!(human.contains("3  remove  removed"));
     }

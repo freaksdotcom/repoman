@@ -825,6 +825,7 @@ repository-state todo [list|read|show] [TASK_ID] [--status STATUS]...
                        [--due-by TIMESTAMP] [--limit N] [--cursor CURSOR]
                        [--fields FIELDS] [--json]
 repository-state todo add|edit|claim|block|resume|complete|reopen|remove|restore
+repository-state todo history TASK_ID [--json]
 repository-state context add|edit|read|list|sections|inspect|remove|restore|history
 repository-state plans add|edit|start|block|step|complete|cancel|remove|restore|
                        read|list|history

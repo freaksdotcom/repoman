@@ -34,7 +34,7 @@ use repository_state_store::{
 };
 
 pub use embedder::{EmbedError, Embedder, HttpEmbedder};
-pub use history::ContextHistoryEntry;
+pub use history::RecordHistoryEntry;
 pub use reranker::{HttpReranker, RerankError, RerankScore, Reranker};
 pub use vector::{EmbeddingChunkId, StoredEmbeddingChunk};
 pub use vector_index::{RawVectorHit, StoredVectorChunk, VectorMetadata};

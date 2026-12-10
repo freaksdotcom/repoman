@@ -1,20 +1,22 @@
 //! Read-only snapshot history queries.
 
 use chrono::{DateTime, Utc};
-use repository_state_domain::{ChangeAction, RepositoryKey, Revision, TerminalReason, TopicId};
+use repository_state_domain::{
+    ChangeAction, RepositoryKey, Revision, TerminalReason, TodoId, TopicId,
+};
 use rusqlite::params;
 use serde::Serialize;
 
 use crate::{SqliteStore, SqliteStoreError, parse_time};
 
-/// One stored revision in a context topic's history.
+/// One stored revision in a record's history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ContextHistoryEntry {
+pub struct RecordHistoryEntry {
     /// Snapshot revision.
     pub revision: Revision,
     /// Change-feed action associated with the revision, when present.
     pub action: Option<ChangeAction>,
-    /// Topic title at that revision.
+    /// Record title at that revision.
     pub title: String,
     /// Stored status bucket.
     pub status: String,
@@ -39,23 +41,61 @@ impl SqliteStore {
         &self,
         repository: &RepositoryKey,
         topic_id: &TopicId,
-    ) -> Result<Vec<ContextHistoryEntry>, SqliteStoreError> {
+    ) -> Result<Vec<RecordHistoryEntry>, SqliteStoreError> {
+        self.record_history(
+            "context_topic_snapshots",
+            "topic_id",
+            "context",
+            repository,
+            topic_id.as_str(),
+        )
+    }
+
+    /// Returns a todo's revisions, newest first.
+    ///
+    /// The history includes removed and terminal snapshots. Unknown tasks return
+    /// an empty list.
+    pub fn todo_history(
+        &self,
+        repository: &RepositoryKey,
+        task_id: &TodoId,
+    ) -> Result<Vec<RecordHistoryEntry>, SqliteStoreError> {
+        self.record_history(
+            "todo_snapshots",
+            "todo_id",
+            "todo",
+            repository,
+            task_id.as_str(),
+        )
+    }
+
+    fn record_history(
+        &self,
+        table: &str,
+        id_column: &str,
+        domain: &str,
+        repository: &RepositoryKey,
+        record_id: &str,
+    ) -> Result<Vec<RecordHistoryEntry>, SqliteStoreError> {
         let Some(repository_id) = self.repository_id(repository)? else {
             return Ok(Vec::new());
         };
-        let mut statement = self.connection.prepare(
+        // Both call sites pass fixed internal table and column names. User input
+        // is bound as parameters.
+        let sql = format!(
             "SELECT s.revision, c.action, s.title, s.status, s.terminal_reason,
                     s.created_at, s.updated_at, s.started_at, s.terminal_at
-             FROM context_topic_snapshots s
+             FROM {table} s
              LEFT JOIN changes c
                ON c.repository_id = s.repository_id
-              AND c.domain = 'context'
-              AND c.record_id = s.topic_id
+              AND c.domain = ?1
+              AND c.record_id = s.{id_column}
               AND c.record_revision = s.revision
-             WHERE s.repository_id = ?1 AND s.topic_id = ?2
-             ORDER BY s.revision DESC",
-        )?;
-        let rows = statement.query_map(params![repository_id, topic_id.as_str()], |row| {
+             WHERE s.repository_id = ?2 AND s.{id_column} = ?3
+             ORDER BY s.revision DESC"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map(params![domain, repository_id, record_id], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, Option<String>>(1)?,
@@ -93,7 +133,7 @@ impl SqliteStore {
                 })?),
                 None => None,
             };
-            entries.push(ContextHistoryEntry {
+            entries.push(RecordHistoryEntry {
                 revision,
                 action: action.as_deref().map(ChangeAction::from_text),
                 title,
