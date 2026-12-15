@@ -482,7 +482,9 @@ max_document_bytes = 2048
 
 - `dimension` is sent to the provider as the OpenAI-compatible `dimensions`
   request field and is also used as the `vec0` table width. The provider must
-  return exactly that width; a mismatch is an error.
+  return at least that width. A wider vector, such as a Qwen MRL model ignoring
+  `dimensions`, is truncated to the configured prefix and re-normalized with a
+  warning. A narrower vector is an error.
 - `batch_size` sets the maximum texts in one embedding request. `threads`
   bounds concurrent embedding requests during indexing. Both default to 32 and
   4. `batch_size` must be greater than zero and `threads` must be between 1 and

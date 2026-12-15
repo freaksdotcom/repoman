@@ -1,5 +1,6 @@
 //! Embedding provider boundary and OpenAI-compatible HTTP implementation.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use repository_state_store::EmbeddingConfig;
@@ -37,6 +38,7 @@ pub struct HttpEmbedder {
     dimension: usize,
     normalize: bool,
     api_key: Option<String>,
+    warned_truncation: AtomicBool,
 }
 
 impl HttpEmbedder {
@@ -53,6 +55,7 @@ impl HttpEmbedder {
             dimension: config.dimension.get(),
             normalize: config.normalize,
             api_key: api_key.filter(|key| !key.trim().is_empty()),
+            warned_truncation: AtomicBool::new(false),
         })
     }
 }
@@ -98,12 +101,12 @@ impl Embedder for HttpEmbedder {
                             response.data.len()
                         )));
                     }
-                    let mut vectors =
-                        decode_embeddings(response.data, texts.len(), self.dimension)?;
-                    if self.normalize {
-                        for vector in &mut vectors {
-                            normalize(vector);
-                        }
+                    let mut vectors = decode_embeddings(response.data, texts.len())?;
+                    if let Some(warning) =
+                        fit_embeddings(&mut vectors, self.dimension, self.normalize)?
+                        && !self.warned_truncation.swap(true, Ordering::Relaxed)
+                    {
+                        eprintln!("warning: {warning}");
                     }
                     return Ok(vectors);
                 }
@@ -139,9 +142,9 @@ struct EmbeddingItem {
 fn decode_embeddings(
     items: Vec<EmbeddingItem>,
     expected: usize,
-    dimension: usize,
 ) -> Result<Vec<Vec<f32>>, EmbedError> {
     let mut vectors = vec![None; expected];
+    let mut actual_dimension = None;
     for item in items {
         if item.index >= expected {
             return Err(EmbedError::Response(format!(
@@ -155,11 +158,15 @@ fn decode_embeddings(
                 item.index
             )));
         }
-        if item.embedding.len() != dimension {
-            return Err(EmbedError::Dimension {
-                expected: dimension,
-                actual: item.embedding.len(),
-            });
+        let length = item.embedding.len();
+        if let Some(expected_length) = actual_dimension {
+            if length != expected_length {
+                return Err(EmbedError::Response(format!(
+                    "provider returned inconsistent vector dimensions {expected_length} and {length}"
+                )));
+            }
+        } else {
+            actual_dimension = Some(length);
         }
         vectors[item.index] = Some(item.embedding);
     }
@@ -170,6 +177,43 @@ fn decode_embeddings(
             vector.ok_or_else(|| EmbedError::Response(format!("missing vector for index {index}")))
         })
         .collect()
+}
+
+fn fit_embeddings(
+    vectors: &mut [Vec<f32>],
+    dimension: usize,
+    normalize_vectors: bool,
+) -> Result<Option<String>, EmbedError> {
+    let Some(actual) = vectors.first().map(Vec::len) else {
+        return Ok(None);
+    };
+    if let Some(vector) = vectors.iter().find(|vector| vector.len() != actual) {
+        return Err(EmbedError::Response(format!(
+            "provider returned inconsistent vector dimensions {actual} and {}",
+            vector.len()
+        )));
+    }
+    if actual < dimension {
+        return Err(EmbedError::Dimension {
+            expected: dimension,
+            actual,
+        });
+    }
+    if actual > dimension {
+        for vector in vectors {
+            vector.truncate(dimension);
+            normalize(vector);
+        }
+        return Ok(Some(format!(
+            "configured embedding dimension {dimension} is shorter than provider output {actual}; truncating and renormalizing"
+        )));
+    }
+    if normalize_vectors {
+        for vector in vectors {
+            normalize(vector);
+        }
+    }
+    Ok(None)
 }
 
 fn embeddings_url(endpoint: &str) -> String {
@@ -235,19 +279,19 @@ mod tests {
 
     #[test]
     fn decode_embeddings_orders_vectors_by_index() {
-        let vectors = decode_embeddings(vec![item(1, 2.0), item(0, 1.0)], 2, 2).unwrap();
+        let vectors = decode_embeddings(vec![item(1, 2.0), item(0, 1.0)], 2).unwrap();
         assert_eq!(vectors, vec![vec![1.0, 1.0], vec![2.0, 2.0]]);
     }
 
     #[test]
     fn decode_embeddings_rejects_duplicate_indexes() {
-        let error = decode_embeddings(vec![item(0, 1.0), item(0, 2.0)], 2, 2).unwrap_err();
+        let error = decode_embeddings(vec![item(0, 1.0), item(0, 2.0)], 2).unwrap_err();
         assert!(matches!(error, EmbedError::Response(_)));
     }
 
     #[test]
     fn decode_embeddings_rejects_missing_vectors() {
-        let error = decode_embeddings(vec![item(0, 1.0)], 2, 2).unwrap_err();
+        let error = decode_embeddings(vec![item(0, 1.0)], 2).unwrap_err();
         assert!(matches!(error, EmbedError::Response(_)));
     }
 
@@ -256,5 +300,28 @@ mod tests {
         assert!(
             serde_json::from_str::<EmbeddingResponse>(r#"{"data":[{"embedding":[1.0]}]}"#).is_err()
         );
+    }
+
+    #[test]
+    fn shorter_configuration_truncates_and_renormalizes() {
+        let mut vectors = vec![vec![3.0, 4.0, 12.0]];
+        let warning = fit_embeddings(&mut vectors, 2, false).unwrap().unwrap();
+        assert!(warning.contains("shorter than provider output"));
+        assert_eq!(vectors[0].len(), 2);
+        assert!((vectors[0][0] - 0.6).abs() < 1e-6);
+        assert!((vectors[0][1] - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn longer_configuration_is_rejected() {
+        let mut vectors = vec![vec![1.0, 2.0]];
+        let error = fit_embeddings(&mut vectors, 3, true).unwrap_err();
+        assert!(matches!(
+            error,
+            EmbedError::Dimension {
+                expected: 3,
+                actual: 2
+            }
+        ));
     }
 }
