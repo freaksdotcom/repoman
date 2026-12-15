@@ -61,6 +61,7 @@ impl HttpReranker {
 }
 
 impl Reranker for HttpReranker {
+    #[tracing::instrument(skip_all, fields(documents = documents.len(), model = %self.model))]
     fn rerank(&self, query: &str, documents: &[String]) -> Result<Vec<RerankScore>, RerankError> {
         if documents.is_empty() {
             return Ok(Vec::new());

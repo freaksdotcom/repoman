@@ -23,6 +23,16 @@ impl SqliteStore {
     /// configured index shape, reuses unchanged chunks, embeds changed chunks
     /// through `embedder`, and replaces each repository's vectors only after all
     /// provider calls for that repository succeed.
+    #[tracing::instrument(
+        skip_all,
+        fields(
+            repositories = repositories.len(),
+            model = %config.model,
+            dimension = config.dimension.get(),
+            rebuild,
+            all_scope
+        )
+    )]
     pub fn index_repositories(
         &mut self,
         repositories: &[RepositoryKey],
@@ -284,6 +294,7 @@ struct EmbedBatchOutcome {
     first_error: Option<String>,
 }
 
+#[tracing::instrument(skip_all, fields(repository = %repository.as_str(), threads, batch_size))]
 fn embed_batches(
     candidates: &[ChunkCandidate],
     embedder: &dyn Embedder,
@@ -319,10 +330,13 @@ fn embed_batches(
     let next = AtomicUsize::new(0);
     let mut vectors_by_batch: Vec<Option<Vec<Vec<f32>>>> = vec![None; batch_count];
     let mut first_error = None;
+    let span = tracing::Span::current();
     thread::scope(|scope| {
         for sender in senders {
             let next = &next;
+            let span = span.clone();
             scope.spawn(move || {
+                let _guard = span.enter();
                 loop {
                     let batch_index = next.fetch_add(1, Ordering::Relaxed);
                     if batch_index >= batch_count {

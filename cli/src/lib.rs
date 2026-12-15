@@ -13,5 +13,6 @@ pub mod record_ref;
 pub mod repository;
 pub mod repository_command;
 pub mod store;
+pub mod telemetry;
 pub mod todo;
 pub mod vector_cli;

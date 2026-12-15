@@ -61,6 +61,10 @@ impl HttpEmbedder {
 }
 
 impl Embedder for HttpEmbedder {
+    #[tracing::instrument(
+        skip_all,
+        fields(batch = texts.len(), model = %self.model, dimension = self.dimension)
+    )]
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
         if texts.is_empty() {
             return Ok(Vec::new());
@@ -106,7 +110,7 @@ impl Embedder for HttpEmbedder {
                         fit_embeddings(&mut vectors, self.dimension, self.normalize)?
                         && !self.warned_truncation.swap(true, Ordering::Relaxed)
                     {
-                        eprintln!("warning: {warning}");
+                        tracing::warn!("{warning}");
                     }
                     return Ok(vectors);
                 }

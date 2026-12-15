@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 use repository_state::{
-    bootstrap, context, diag, history, links, plan, repository_command, todo, vector_cli,
+    bootstrap, context, diag, history, links, plan, repository_command, telemetry, todo, vector_cli,
 };
 
 /// Repository-scoped state for agents and developers.
@@ -77,6 +77,7 @@ struct TodoArgs {
 }
 
 fn main() -> anyhow::Result<()> {
+    telemetry::init();
     run(Cli::parse())
 }
 

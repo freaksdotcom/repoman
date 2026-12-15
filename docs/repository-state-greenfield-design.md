@@ -897,6 +897,11 @@ not create or modify the database.
 counts, embedding batches, and storage writes on stderr. The final summary stays
 on stdout, so `--json` output remains valid while progress is visible.
 
+Diagnostic logging uses `tracing`. The CLI initializes a stderr formatter from
+`RUST_LOG`, defaulting to `info`. Library crates emit spans and warnings without
+owning a subscriber, so an OTLP layer can be added in the CLI later. Command
+results and JSON remain on stdout.
+
 `todo` without an action acts like `list`. `list` emits summaries, while `read`
 and `show` emit full records. Default listing includes non-terminal todos,
 excludes scheduled blocked records until their review time, and sorts by

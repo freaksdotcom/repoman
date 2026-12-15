@@ -44,6 +44,10 @@ impl SqliteStore {
     ///
     /// Terminal and removed records are filtered using the current snapshots.
     /// Results deduplicate by record and return the lowest BM25 rank per record.
+    #[tracing::instrument(
+        skip_all,
+        fields(repository = %repository.as_str(), limit, include_terminal)
+    )]
     pub fn search_text(
         &self,
         repository: &RepositoryKey,

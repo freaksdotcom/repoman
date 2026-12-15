@@ -377,6 +377,10 @@ WHERE
     /// set. Use it when the vector space changed and old rows cannot be
     /// preserved. `recreate_table` rebuilds the `vec0` table when its dimension
     /// changed. Both operations run in the same transaction as the inserts.
+    #[tracing::instrument(
+        skip_all,
+        fields(repositories = repositories.len(), clear_all, recreate_table)
+    )]
     pub(crate) fn replace_vectors_atomic(
         &mut self,
         metadata: &VectorMetadata,
@@ -419,6 +423,10 @@ WHERE
 
     /// Searches stored vectors with sqlite-vec L2 distance and deduplicates by
     /// chunk anchor.
+    #[tracing::instrument(
+        skip_all,
+        fields(repository = %repository.as_str(), limit, include_terminal)
+    )]
     pub fn search_vectors(
         &self,
         repository: &RepositoryKey,

@@ -31,3 +31,5 @@ sha2 = "0.10"
 sqlite-vec = "=0.1.6"
 thiserror = "2"
 toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
