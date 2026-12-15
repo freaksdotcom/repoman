@@ -9,9 +9,9 @@ and the follow-ups recorded in `docs/semantic-search-follow-ups.md`.
 
 | ID | Area | Status |
 | --- | --- | --- |
-| O1 | CLI lifecycle and import commands | Open |
-| O2 | Store contracts for idempotency and identity | Open |
-| O3 | Validation command | Open |
+| O1 | DB lifecycle commands | Open |
+| O2 | Store contracts for idempotency, identity, and import | Open |
+| O3 | DB validation command | Open |
 | O4 | List pagination and field projection | Open |
 | O5 | Response byte ceiling | Open |
 | O6 | Bootstrap `--changed-since` contract | Open |
@@ -23,42 +23,43 @@ and the follow-ups recorded in `docs/semantic-search-follow-ups.md`.
 
 Status values: `Open`, `In progress`, `Blocked`, `Done`.
 
-## O1. CLI lifecycle and import commands
+## O1. DB lifecycle commands
 
 Status: Open
 Locations: `cli/src/main.rs:33`, `cli/src/store.rs:24`,
 `crates/store-sqlite/src/backup.rs:16`
 
-`repository-state` does not expose `init`, `backup`, `restore`, `export`, or
-`import-legacy`. Normal commands use `open_existing`, which rejects a missing
-database, so the main CLI cannot create a fresh state database. The store has
-`backup_to`, used by `history prune`. A standalone `legacy-importer` exists, but
-it is not exposed as `repository-state import-legacy`.
+`repository-state` does not expose `db init`, `db backup`, or `db restore`.
+Normal commands use `open_existing`, which rejects a missing database, so the
+main CLI cannot create a fresh state database. The store has `backup_to`, used
+by `history prune`. Legacy import is handled by the separate `legacy-importer`
+binary.
 
-Next step: add the missing commands, expose backup and restore, integrate the
-importer, and decide whether `init` is a thin wrapper over schema creation.
+Next step: add the `db` subcommand with `init`, `backup`, and `restore`, and
+decide whether `db init` is a thin wrapper over schema creation.
 
-## O2. Store contracts for idempotency and identity
+## O2. Store contracts for idempotency, identity, and import
 
 Status: Open
 Location: `crates/store-sqlite/src/lib.rs:1572`
 
 The schema has no `requests`, `repository_roots`, or `legacy_imports` table.
 Request replay and hash conflict detection, repository root recording and
-path-to-origin adoption, and legacy event conflict tracking are not implemented.
+path-to-origin adoption, and legacy importer conflict tracking are not
+implemented.
 
 Next step: add the tables and transaction behavior, then cover replay,
 request-hash conflict, adoption conflict, and import conflicts with tests.
 
-## O3. Validation command
+## O3. DB validation command
 
 Status: Open
-Location: `docs/repository-state-greenfield-design.md:997`
+Location: `docs/repository-state-greenfield-design.md:998`
 
-There is no `repository-state validate` implementation for the designed checks:
-SQLite integrity and foreign keys, revision ordering, tombstones, JSON shapes,
-dangling links, duplicate section and step IDs, vector and chunk consistency,
-and size limits.
+There is no `repository-state db validate` implementation for the designed
+checks: SQLite integrity and foreign keys, revision ordering, tombstones, JSON
+shapes, dangling links, duplicate section and step IDs, vector and chunk
+consistency, and size limits.
 
 Next step: implement the checks with structured failures and tests for each
 invariant group.
@@ -153,7 +154,7 @@ structured error.
 Status: Open
 Location: `docs/repository-state-greenfield-implementation-plan.md:288`
 
-The repository has no README, command and JSON contract docs, legacy import
+The repository has no README, command and JSON contract docs, legacy importer
 verification script, or cutover and rollback runbook.
 
 Next step: finish these after the remaining command and storage work lands, and

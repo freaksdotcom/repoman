@@ -18,17 +18,17 @@ idempotency, and a global change feed. The legacy event bodies become snapshot
 revisions in the new database.
 
 The implementation proceeds in phases so each layer has tests before the next
-layer depends on it. The legacy importer is part of the binary and is tested
-against a fixture database and the real archive.
+layer depends on it. The separate `legacy-importer` binary handles legacy import
+and is tested against a fixture database and the real archive.
 
 ## Success Criteria
 
 - From `~/src/repo_state_tools/`, `cargo fmt --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`, and
   `cargo test --workspace` pass.
-- `repository-state init` creates the designed schema and current views.
-- `repository-state import-legacy` imports the archive and active palace with
-  idempotent re-runs.
+- `repository-state db init` creates the designed schema and current views.
+- The separate `legacy-importer` binary imports the archive and active palace
+  with idempotent re-runs.
 - The archive's 710 record events become 710 snapshot rows: 435 todo, 208
   plan, and 67 context.
 - Those rows form 171 todo, 19 plan, and 27 context
@@ -40,11 +40,11 @@ against a fixture database and the real archive.
   missing link targets.
 - Every latest snapshot matches the latest legacy event for its record after
   applying the documented mapping.
-- `repository-state validate` passes after import.
+- `repository-state db validate` passes after import.
 - `repository-state --all-repos index` embeds current imported snapshots and
   `repository-state search` returns expected records through sqlite-vec.
-- `bootstrap`, `--all-repos`, history, backup, and restore work against the
-  imported database.
+- `bootstrap`, `--all-repos`, history, `db backup`, and `db restore` work
+  against the imported database.
 - The legacy palace and archive remain unchanged.
 
 ## Design Adjustments for Legacy Fidelity
@@ -93,7 +93,7 @@ snapshots that have no legacy event.
 | Phase | Deliverable | Verification |
 | --- | --- | --- |
 | 0 | Design adjustments and Rust crate at `~/src/repo_state_tools/` | `cargo check` on the crate |
-| 1 | SQLite open, `init`, `validate` | Schema and integrity tests |
+| 1 | SQLite open, `db init`, `db validate` | Schema and integrity tests |
 | 2 | Repository identity, canonical keys, adoption | Git and Jujutsu fixture tests |
 | 3 | Snapshot engine, current views, revisions, tombstones, requests | Snapshot, stale-revision, and idempotency tests |
 | 4 | Todo domain and CLI | Todo lifecycle and transition tests |
@@ -101,7 +101,7 @@ snapshots that have no legacy event.
 | 6 | Plan domain and step model | Plan and step lifecycle tests |
 | 7 | Link snapshots, reverse queries, dangling-link validation | Link history and direction tests |
 | 8 | Bootstrap and `--changed-since` | Bounded payload and cursor tests |
-| 9 | History, prune, backup, restore, export | Recovery and retention tests |
+| 9 | History, prune, `db backup`, `db restore` | Recovery and retention tests |
 | 10 | sqlite-vec index, embedding provider, and semantic search | Index, reindex, and KNN tests |
 | 11 | Legacy importer and verification tooling | Fixture import and real-archive dry run |
 | 12 | CLI docs, skills, and agent instructions | Command examples and JSON contract tests |
@@ -125,7 +125,7 @@ snapshots that have no legacy event.
 
 - Implement configuration resolution, database open, permissions, WAL,
   `foreign_keys`, and `busy_timeout`.
-- Implement `init` and `validate`.
+- Implement `db init` and `db validate`.
 - Implement the native `SqliteStore` behind `RecordStore` for exact reads,
   filtered lists, link queries, text search, and revisioned saves. Saves append a
   snapshot and a `changes` row in one transaction.
@@ -224,7 +224,7 @@ snapshots that have no legacy event.
 
 ### Phase 9: History, backup, and restore
 
-- Implement `history show`, `history prune`, `backup`, `restore`, and `export`.
+- Implement `history show`, `history prune`, `db backup`, and `db restore`.
 - Retain every snapshot by default. Prune only with explicit confirmation.
 - Use the SQLite backup API and include WAL state.
 - Refuse network filesystems and map I/O failures to `state-store-io`.
@@ -266,8 +266,9 @@ snapshots that have no legacy event.
 
 ### Phase 11: Legacy importer
 
-- Implement `repository-state import-legacy --source PATH [--source PATH ...]
-  [--dry-run] [--allow-merge] [--on-conflict skip|fail] [--json]`.
+- Extend the separate `legacy-importer` binary to support `--source PATH
+  [--source PATH ...] [--dry-run] [--allow-merge] [--on-conflict skip|fail]
+  [--json]` and write through `--database PATH`.
 - Require the target database to be initialized. Refuse to merge into a
   non-empty target unless `--allow-merge` is passed. Merge maps
   `repository_key` to an existing `repository_id` when present, otherwise
@@ -277,9 +278,9 @@ snapshots that have no legacy event.
   modified. The importer writes state only; it does not embed during import.
 - Implement `RecordStore` for the in-memory archive. Save methods return a
   read-only error.
-- Write the standalone `legacy-importer --database PATH` output through
-  `SqliteStore::import`. The batch preserves exact snapshot revisions and legacy
-  change rows, and a repeated import skips existing rows.
+- Write imported snapshots and changes through `SqliteStore::import`. The batch
+  preserves exact snapshot revisions and legacy change rows, and a repeated
+  import skips existing rows.
 - Implement the mapping and reconstruction rules in the next section.
 - Add a `~/src/repo_state_tools/tools/verify_legacy_import.py` support script
   that compares the latest legacy event for every record with the highest new
@@ -558,8 +559,8 @@ chunks.
 - A real-archive dry run asserting 710 snapshot rows, 19 plan and 27 context
   record keys, 18 plan and 23 context live records, 5 tombstone-only keys, and
   9 repositories.
-- A real-archive import into a temporary database followed by `validate` and the
-  verification script.
+- A real-archive import into a temporary database followed by
+  `repository-state db validate` and the verification script.
 - Re-running the import and asserting no new snapshots or changes.
 - CLI JSON contract tests for success and error responses.
 
@@ -568,19 +569,22 @@ chunks.
 ```sh
 cargo build --release --manifest-path ~/src/repo_state_tools/Cargo.toml
 
-repository-state init --json
+STATE_DB="${XDG_STATE_HOME:-$HOME/.local/state}/repository-state/state.sqlite3"
 
-repository-state import-legacy \
+repository-state db init --json
+
+legacy-importer \
   --source "$HOME/.mempalace/palace" \
   --source "$HOME/.mempalace/palace.pre-rebuild-20261105-144627" \
   --dry-run --json
 
-repository-state import-legacy \
+legacy-importer \
   --source "$HOME/.mempalace/palace" \
   --source "$HOME/.mempalace/palace.pre-rebuild-20261105-144627" \
+  --database "$STATE_DB" \
   --json
 
-repository-state validate --json
+repository-state db validate --json
 repository-state --all-repos index --json
 repository-state vector status --json
 repository-state search "repository state" --limit 5 --json

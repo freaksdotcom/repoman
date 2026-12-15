@@ -860,14 +860,11 @@ in place of the bare record ID. JSON records add an optional `record_ref` field.
 ```text
 repository-state diag [--repo PATH] [--db PATH] [--json]
 repository-state repository list [--json]
-repository-state init
 repository-state bootstrap --owner OWNER [--changed-since CHANGE_ID]
-repository-state validate
-repository-state import-legacy --source PATH [--source PATH ...] [--dry-run]
-                               [--allow-merge] [--on-conflict skip|fail] [--json]
-repository-state backup --to PATH
-repository-state restore --from PATH
-repository-state export --format json|markdown --to PATH
+repository-state db init
+repository-state db validate
+repository-state db backup --to PATH
+repository-state db restore --from PATH
 repository-state search QUERY [--domain DOMAIN] [--limit N] [--refresh]
 repository-state [--all-repos] index [--json]
 repository-state [--all-repos] reindex [--json]
@@ -885,6 +882,9 @@ repository-state plans add|edit|start|block|step|complete|cancel|remove|restore|
 repository-state links list [--record REF] [--direction from|to|both] [--include-removed]
 repository-state history show|prune
 ```
+
+Legacy import is handled by the separate `legacy-importer` binary, not
+`repository-state`.
 
 `diag` reports the executable, current directory, environment, VCS discovery
 paths, origin URL, whether the repository key came from the origin or the local
@@ -912,8 +912,8 @@ date/time expression supported by `interim`, such as `tomorrow`, `7 days`, or
 `--description`, `--owner`, `--tag`, and `--order`. The remaining non-listing
 subcommands are parsed but return `not implemented yet`.
 
-`init` is the only command that creates a missing database. Every other command
-fails with `state-store-uninitialized` when the database is absent.
+`db init` is the only command that creates a missing database. Every other
+command fails with `state-store-uninitialized` when the database is absent.
 
 ## Transactions and Concurrency
 
@@ -980,8 +980,8 @@ fails with `state-store-uninitialized` when the database is absent.
   result.
 - Pruning old revisions makes those revisions unavailable for restore. The
   tradeoff is explicit and configurable.
-- `repository-state backup` uses the SQLite backup API and includes WAL state.
-- `repository-state restore` replaces the database after verifying its schema
+- `repository-state db backup` uses the SQLite backup API and includes WAL state.
+- `repository-state db restore` replaces the database after verifying its schema
   and integrity.
 - A backup is taken before history pruning.
 
@@ -996,7 +996,7 @@ fails with `state-store-uninitialized` when the database is absent.
 
 ## Validation and Failure Behavior
 
-`repository-state validate` checks:
+`repository-state db validate` checks:
 
 - SQLite `integrity_check` and `foreign_key_check`.
 - Exactly one highest revision per record.
