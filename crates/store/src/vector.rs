@@ -232,7 +232,7 @@ pub struct SemanticSearchQuery {
     pub domain: Option<LinkDomain>,
     /// Maximum results after deduplication.
     pub limit: usize,
-    /// Run an incremental index before querying.
+    /// Run an incremental update before querying.
     pub refresh: bool,
 }
 

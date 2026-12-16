@@ -158,7 +158,7 @@ The repository has no README, command and JSON contract docs, legacy importer
 verification script, or cutover and rollback runbook.
 
 Next step: finish these after the remaining command and storage work lands, and
-rehearse the import, index, search, and rollback sequence.
+rehearse the import, update, search, and rollback sequence.
 
 ## Related Documents
 

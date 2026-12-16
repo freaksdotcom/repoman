@@ -32,7 +32,7 @@ pub struct SearchArgs {
     /// Maximum results.
     #[arg(long, default_value_t = 5)]
     pub limit: usize,
-    /// Run an incremental index before searching. Requires embedding configuration.
+    /// Run an incremental update before searching. Requires embedding configuration.
     #[arg(long)]
     pub refresh: bool,
     /// Rerank fused candidates with the configured reranker.
@@ -63,14 +63,14 @@ pub enum VectorCommand {
     Status,
 }
 
-/// Runs `index`.
-pub fn run_index(
+/// Runs `update`.
+pub fn run_update(
     repo: Option<PathBuf>,
     db: Option<PathBuf>,
     all_repos: bool,
     json: bool,
 ) -> anyhow::Result<()> {
-    run_index_mode(repo, db, all_repos, json, false)
+    run_update_mode(repo, db, all_repos, json, false)
 }
 
 /// Runs `reindex`.
@@ -80,7 +80,7 @@ pub fn run_reindex(
     all_repos: bool,
     json: bool,
 ) -> anyhow::Result<()> {
-    run_index_mode(repo, db, all_repos, json, true)
+    run_update_mode(repo, db, all_repos, json, true)
 }
 
 /// Runs `vector status`.
@@ -401,7 +401,7 @@ fn add_fused(map: &mut HashMap<(String, String), FusedCandidate>, input: FusedHi
     }
 }
 
-fn run_index_mode(
+fn run_update_mode(
     repo: Option<PathBuf>,
     db: Option<PathBuf>,
     all_repos: bool,

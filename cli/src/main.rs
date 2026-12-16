@@ -42,7 +42,7 @@ enum Command {
     /// Return bounded startup state for the selected repository and owner.
     Bootstrap(bootstrap::BootstrapArgs),
     /// Update the semantic vector index incrementally.
-    Index,
+    Update,
     /// Rebuild the semantic vector index.
     Reindex,
     /// Search indexed records by semantic similarity.
@@ -91,7 +91,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Links(args) => links::run(cli.repo, cli.db, cli.json, cli.all_repos, args.command),
         Command::History(args) => history::run(cli.repo, cli.db, cli.json, cli.all_repos, args),
         Command::Bootstrap(args) => bootstrap::run(cli.repo, cli.db, cli.all_repos, args),
-        Command::Index => vector_cli::run_index(cli.repo, cli.db, cli.all_repos, cli.json),
+        Command::Update => vector_cli::run_update(cli.repo, cli.db, cli.all_repos, cli.json),
         Command::Reindex => vector_cli::run_reindex(cli.repo, cli.db, cli.all_repos, cli.json),
         Command::Search(args) => {
             vector_cli::run_search(cli.repo, cli.db, cli.all_repos, cli.json, args)

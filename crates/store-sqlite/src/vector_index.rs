@@ -170,12 +170,12 @@ impl SqliteStore {
     ) -> Result<(), SqliteStoreError> {
         let Some(metadata) = self.vector_metadata()? else {
             return Err(SqliteStoreError::VectorUnavailable(
-                "vector index is not initialized; run `repository-state index`".to_owned(),
+                "vector index is not initialized; run `repository-state update`".to_owned(),
             ));
         };
         if !self.vec_table_exists()? {
             return Err(SqliteStoreError::VectorUnavailable(
-                "vector index table is missing; run `repository-state index`".to_owned(),
+                "vector index table is missing; run `repository-state update`".to_owned(),
             ));
         }
         if !metadata.matches_query_config(config) {

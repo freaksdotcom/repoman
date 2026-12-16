@@ -44,7 +44,7 @@ pub struct Config {
     /// Search defaults.
     #[serde(default)]
     pub search: SearchSection,
-    /// Embedding provider settings used by index and search commands.
+    /// Embedding provider settings used by update, reindex, and search commands.
     #[serde(default)]
     pub embedding: Option<EmbeddingSection>,
     /// Reranking provider settings used by search commands.

@@ -41,7 +41,7 @@ and is tested against a fixture database and the real archive.
 - Every latest snapshot matches the latest legacy event for its record after
   applying the documented mapping.
 - `repository-state db validate` passes after import.
-- `repository-state --all-repos index` embeds current imported snapshots and
+- `repository-state --all-repos update` embeds current imported snapshots and
   `repository-state search` returns expected records through sqlite-vec.
 - `bootstrap`, `--all-repos`, history, `db backup`, and `db restore` work
   against the imported database.
@@ -102,10 +102,10 @@ snapshots that have no legacy event.
 | 7 | Link snapshots, reverse queries, dangling-link validation | Link history and direction tests |
 | 8 | Bootstrap and `--changed-since` | Bounded payload and cursor tests |
 | 9 | History, prune, `db backup`, `db restore` | Recovery and retention tests |
-| 10 | sqlite-vec index, embedding provider, and semantic search | Index, reindex, and KNN tests |
+| 10 | sqlite-vec index, embedding provider, and semantic search | Update, reindex, and KNN tests |
 | 11 | Legacy importer and verification tooling | Fixture import and real-archive dry run |
 | 12 | CLI docs, skills, and agent instructions | Command examples and JSON contract tests |
-| 13 | Cutover, post-import indexing, and rollback rehearsal | Full archive import, index, search, and validation |
+| 13 | Cutover, post-import indexing, and rollback rehearsal | Full archive import, update, search, and validation |
 
 ### Phase 0: Crate and design alignment
 
@@ -245,7 +245,7 @@ snapshots that have no legacy event.
   text up to a configurable byte cap, and truncate to the requested result count.
 - Add chunking for todos, context sections, and plans. Split sections longer
   than 4 KiB at paragraph boundaries.
-- Implement `index`, `reindex`, `search`, and `vector status`.
+- Implement `update`, `reindex`, `search`, and `vector status`.
 - Add `search --include-text` for callers that need the full matched chunk.
 - Include the repository key in human-readable search results under
   `--all-repos`.
@@ -301,7 +301,7 @@ snapshots that have no legacy event.
 - Initialize a fresh database.
 - Dry-run the import from the active palace and the archive.
 - Import and validate.
-- Run `repository-state --all-repos index` after validation to build the semantic
+- Run `repository-state --all-repos update` after validation to build the semantic
   index from the imported current snapshots.
 - Verify `repository-state search` returns known todos, context topics, and
   plans before switching agent instructions.
@@ -520,11 +520,11 @@ Legacy import commits snapshots and changes only. After the import and
 `validate` pass, build the semantic index separately:
 
 ```sh
-repository-state --all-repos index --json
+repository-state --all-repos update --json
 repository-state vector status --json
 ```
 
-`--all-repos index` embeds every current todo, context section, and plan chunk.
+`--all-repos update` embeds every current todo, context section, and plan chunk.
 It must be idempotent. A failure leaves snapshots intact and reports pending
 chunks.
 `search --refresh` can be used later for incremental updates.
@@ -554,7 +554,7 @@ chunks.
 - Provider failure tests proving indexing and search fail without changing
   state.
 - Post-import indexing tests proving every imported current record is searchable
-  after `index --all-repos`.
+  after `update --all-repos`.
 - Legacy importer fixture tests covering every accepted schema version.
 - A real-archive dry run asserting 710 snapshot rows, 19 plan and 27 context
   record keys, 18 plan and 23 context live records, 5 tombstone-only keys, and
@@ -585,7 +585,7 @@ legacy-importer \
   --json
 
 repository-state db validate --json
-repository-state --all-repos index --json
+repository-state --all-repos update --json
 repository-state vector status --json
 repository-state search "repository state" --limit 5 --json
 repository-state bootstrap --owner "$USER@$HOSTNAME" --json
@@ -633,12 +633,12 @@ commands and loses any writes made only to the new store after cutover.
 - Unknown schema: fail closed with `state-import-unsupported-schema` and the
   event ID.
 - Dangling links: report them and fail validation. The current archive has none.
-- Embedding provider unavailable: import and state stay valid, but `index` and
+- Embedding provider unavailable: import and state stay valid, but `update` and
   `search` fail closed until the provider is configured.
 - Embedding model or dimension change: require `reindex`; never mix vectors from
   different models.
 - Stale search results: filter to current record revisions and report stale
-  chunks until `index` or `search --refresh` runs.
+  chunks until `update` or `search --refresh` runs.
 - Large history: use indexes on current views and insert in batches only if the
   single transaction becomes too large.
 

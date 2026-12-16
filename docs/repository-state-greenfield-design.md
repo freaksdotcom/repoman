@@ -357,7 +357,7 @@ CREATE INDEX embedding_chunks_record_idx
 
 The vector dimension is configured, not fixed at 384. The schema sketch uses 384
 as an example. `vector_meta` records `embedding_model`, `vector_dim`,
-`normalize`, `chunk_max_bytes`, and `index_generation`. The first `index` or
+`normalize`, `chunk_max_bytes`, and `index_generation`. The first `update` or
 `reindex` creates `vec_chunks` when an embedding provider and dimension are
 configured. Both commands fail with `state-embedding-unconfigured` when those
 settings are absent.
@@ -508,7 +508,7 @@ max_document_bytes = 2048
   resolved embedding settings with the API key omitted.
 - There is no default endpoint, model, or dimension. All three must be
   configured before vector commands run.
-- With no provider or dimension configured, `index` and `reindex` fail with
+- With no provider or dimension configured, `update` and `reindex` fail with
   `state-embedding-unconfigured`; `search` falls back to BM25. State writes
   still work.
 - Embedding provider failures return `state-embedding-unavailable` and never
@@ -528,7 +528,7 @@ max_document_bytes = 2048
   batching, and vector replacement. The CLI resolves repository scope and
   supplies the progress writer.
 - A state mutation never calls the embedding provider.
-- `index` compares current snapshots and derived chunks with
+- `update` compares current snapshots and derived chunks with
   `embedding_chunks`, then embeds missing or stale chunks.
 - One embedding model, dimension, normalization, and chunk size apply to every
   repository. A per-repository `reindex` is rejected with
@@ -561,7 +561,7 @@ max_document_bytes = 2048
   Provider or transaction failure leaves the previous index intact.
 - The final swap holds the write lock. SQLite readers continue on the previous
   snapshot until the transaction commits.
-- `search --refresh` runs an incremental `index` before querying. Plain `search`
+- `search --refresh` runs an incremental `update` before querying. Plain `search`
   uses the existing index and marks stale hits in its results. `vector status`
   reports the number of stale chunks.
 - Search joins `embedding_chunks` to the current views by repository and record
@@ -577,7 +577,7 @@ max_document_bytes = 2048
   with the vector chunk set.
 - Opening the store backfills `chunk_fts` from `embedding_chunks` when their row
   counts differ, covering databases created before FTS5 was added.
-- `index` and `reindex` therefore maintain both derived indexes through the same
+- `update` and `reindex` therefore maintain both derived indexes through the same
   chunk rows. State writes do not touch either index.
 - BM25 searches apply the same current-status, terminal, revision, and per-record
   deduplication rules as vector searches.
@@ -633,7 +633,7 @@ score, optional vector distance, title, a text snippet, a `stale` flag, and the
 full matched chunk text when `--include-text` is passed. The best matching
 subsection supplies the snippet and full text, but the result identity is the
 record and no section anchor is exposed. Stale chunks are returned flagged
-rather than silently omitted, so an edited record still appears until `index` or
+rather than silently omitted, so an edited record still appears until `update` or
 `search --refresh` runs. `N` is capped at sqlite-vec's 4096 KNN limit.
 Records in terminal states are excluded by default. `--terminal` also
 returns completed, cancelled, and removed records that remain indexed.
@@ -866,7 +866,7 @@ repository-state db validate
 repository-state db backup --to PATH
 repository-state db restore --from PATH
 repository-state search QUERY [--domain DOMAIN] [--limit N] [--refresh]
-repository-state [--all-repos] index [--json]
+repository-state [--all-repos] update [--json]
 repository-state [--all-repos] reindex [--json]
 repository-state vector status [--json]
 
@@ -893,7 +893,7 @@ When the database exists, it also reports known repositories, current and stored
 record counts by type, current status counts, and the change-feed size. It does
 not create or modify the database.
 
-`index` and `reindex` report repository selection, chunk reuse and embedding
+`update` and `reindex` report repository selection, chunk reuse and embedding
 counts, embedding batches, and storage writes on stderr. The final summary stays
 on stdout, so `--json` output remains valid while progress is visible.
 
@@ -929,7 +929,7 @@ command fails with `state-store-uninitialized` when the database is absent.
 - The primary key `(repository_id, record_id, revision)` prevents duplicate
   revisions.
 - Reads run in a read transaction and observe one consistent snapshot.
-- State mutations never call the embedding provider. `index` and `reindex` read
+- State mutations never call the embedding provider. `update` and `reindex` read
   current snapshots, call the provider outside a write transaction, then write
   embeddings in a separate `BEGIN IMMEDIATE` transaction after rechecking the
   record revision.
@@ -990,7 +990,7 @@ command fails with `state-store-uninitialized` when the database is absent.
 - The binary creates the current schema directly with idempotent SQL.
 - Schema compatibility is not preserved during development. An incompatible
   local database must be deleted and recreated.
-- The first `index` or `reindex` ensures `vec_chunks` exists with the configured
+- The first `update` or `reindex` ensures `vec_chunks` exists with the configured
   dimension. A dimension or model change requires `reindex`; a dimension change
   requires `reindex --all-repos`.
 
@@ -1103,7 +1103,7 @@ Structured errors use a stable code and exit status 2. Examples include
   snapshot; filtering by nested fields is not indexed by default. Plan steps
   have a distinct Rust type but share the plan's revision history.
 - Semantic search adds an embedding provider, chunk storage, and a derived vector
-  index. Search can lag state edits until `index` or `search --refresh` runs.
+  index. Search can lag state edits until `update` or `search --refresh` runs.
 - `reindex` temporarily removes vector search while it rebuilds the index.
 - Model or dimension changes require a full `reindex` because vectors from
   different models are not comparable.
